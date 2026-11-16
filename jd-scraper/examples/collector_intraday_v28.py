@@ -263,3 +263,39 @@ def merge_symbols(tx, sina, fx, expect):
     return {'symbols': symbols, 'unfilled_codes': sorted(set(unfilled_codes)),   # 两站同时回 0 会各登记一次：这是名单不是计数
             'unfilled_fields': sorted(unfilled_fields),
             'fx_hkd_cny': (fx or {}).get('bid')}
+
+
+SESSION_TAIL_A, SESSION_TAIL_H = '15:00', '16:00'      # 窗尾：A 15:00、H 16:00（spec §8 规则 5）
+
+
+def decide_session(tx_stamp, sina_stamp, today, hhmm, ledger, weekend=False):
+    """交易日不由日历文件决定（data/ 里没有交易日历，实测），由载荷报时自证。
+
+    两站报时不一致时取较早者——宁可少一帧，不可把昨天标成今天。
+    不一致本身计入 stamp_disagreement，它是升第 2 步的前置（非零说明我对报时字段
+    的理解仍然错，不许带病升速）。
+    """
+    if weekend:
+        return {'status': 'non_trading_holiday', 'session_date': None,
+                'disagreement': False, 'reason': 'weekend'}
+    if tx_stamp is None and sina_stamp is None:
+        return {'status': 'stamp_unparsable', 'session_date': None,
+                'disagreement': False, 'reason': 'no_stamp'}
+    fresh = [s for s in (tx_stamp, sina_stamp) if s == today]
+    if tx_stamp is None or sina_stamp is None:
+        st = 'stamp_unparsable' if not fresh else 'ok'
+        return {'status': st, 'session_date': min(fresh) if fresh else None,
+                'disagreement': False, 'reason': 'partial_stamp'}
+    disagreement = tx_stamp != sina_stamp
+    if not fresh:
+        return {'status': 'non_trading_holiday', 'session_date': None,
+                'disagreement': disagreement,
+                'reason': 'stale:%s/%s' % (tx_stamp, sina_stamp)}
+    session_date = min(fresh + [s for s in (tx_stamp, sina_stamp) if s])
+    if ledger.get('session_date') and session_date < ledger['session_date']:
+        return {'status': 'non_trading_holiday', 'session_date': session_date,
+                'disagreement': disagreement, 'reason': 'date_regression'}
+    tail = ('session_close_h' if hhmm >= SESSION_TAIL_H
+            else 'session_close_a' if hhmm >= SESSION_TAIL_A else 'ok')
+    return {'status': tail, 'session_date': session_date,
+            'disagreement': disagreement, 'reason': tail}

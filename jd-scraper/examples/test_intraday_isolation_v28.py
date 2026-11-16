@@ -216,6 +216,41 @@ V['hk_ohlc_absence_is_registered_as_field_gap'] = (
     _mg['unfilled_fields'] == ['hk01088'])
 V['fx_spot_is_on_the_row'] = (_mg['fx_hkd_cny'] == 0.8503)
 
+# ============ 判据 7 + §8 五条判据：交易日由载荷自证 ============
+_L = {'stamp_disagreement': 0}
+V['session_ok_when_either_stamp_is_today'] = (
+    CI.decide_session('20261116', '20261113', '20261116', '10:00', _L)['status'] == 'ok')
+V['session_non_trading_when_both_stale'] = (
+    CI.decide_session('20261113', '20261112', '20261116', '10:00', _L)['status']
+    == 'non_trading_holiday')
+V['session_earlier_of_two_stamps_wins'] = (                  # 宁可少一帧，不虚标一天
+    CI.decide_session('20261116', '20261113', '20261116', '10:00', _L)['session_date']
+    == '20261113')
+V['session_disagreement_is_counted'] = (
+    CI.decide_session('20261116', '20261113', '20261116', '10:00', _L)['disagreement']
+    is True)
+V['session_unparsable_beats_stale_assumption'] = (              # 一站没报时与两站都没报时，都不许猜成交易日
+    CI.decide_session(None, '20261113', '20261116', '10:00', _L)['status'] == 'stamp_unparsable'
+    and CI.decide_session(None, None, '20261116', '10:00', _L)['status'] == 'stamp_unparsable')
+# reason 不是内部变量：Task 8 把它原样写进帧行的 src_checked（plan:1601），运维看到的"为什么这帧没定成交易日"就是它。
+# 两站全静默与一站静默共用同一个 status，差别只剩这一串——不钉住，删掉 no_stamp 早退后整条旁路仍全绿，
+# 而产物里从此把"谁都没报时"记成"报了一半"。
+V['session_no_stamp_reason_is_not_partial'] = (
+    CI.decide_session(None, None, '20261116', '10:00', _L)['reason'] == 'no_stamp'
+    and CI.decide_session(None, '20261113', '20261116', '10:00', _L)['reason'] == 'partial_stamp')
+V['session_tail_a_then_h_in_order'] = (
+    CI.decide_session('20261116', '20261116', '20261116', '15:30', _L)['status']
+    == 'session_close_a'
+    and CI.decide_session('20261116', '20261116', '20261116', '16:30', _L)['status']
+    == 'session_close_h')
+V['session_date_regression_stops_the_loop'] = (              # 较早者规则把 session_date 推到台账已记日期之前：必须停，不能倒着写
+    CI.decide_session('20261117', '20261113', '20261117', '09:40',
+                      {'stamp_disagreement': 0, 'session_date': '20261116'})['reason']
+    == 'date_regression')
+V['weekend_shortcut_is_not_a_request'] = (
+    CI.decide_session(None, None, '20261114', '10:00', _L, weekend=True)['reason']
+    == 'weekend')
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'
