@@ -53,8 +53,12 @@ TOOL_NAME_RE = re.compile(r'ETF|指数化工具')
 
 
 def etf_prefix(code):
-    """5x/6x → sh，其余 → sz。规则抄自 SERIES 既有形式，但对 ETF 本身无证据，
-    因此第 0 步必须打印 unfilled_codes 兜底：非空就改这条规则，不是放过那一帧。"""
+    """5x/6x → sh，其余 → sz。交易所位本身有独立证据：`finance_deep_collector_v25.py:39`
+    的 `ETF_POOL` 记着这些 ETF 实测成功时用过的东财 secid（`1.510300`/`0.159915`…），
+    `1`/`0` 与 `sh`/`sz` 的对应由 `finance_deep_collector.py:339-341` 六条同现记录给出；
+    判据 `etf_exchange_bit_matches_collected_secids` 把这条函数输出与那份记录对账。
+    仍未证的是腾讯/新浪是否接受这个形态——由第 0 步打印 unfilled_codes 兜底：
+    非空就改规则，不是放过那一帧。"""
     return 'sh' if code[0] in '56' else 'sz'
 
 

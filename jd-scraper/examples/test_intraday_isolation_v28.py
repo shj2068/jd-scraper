@@ -43,7 +43,9 @@ _ETF_N = sum(1 for it in _SY['allocations_items'] if CI.ETF_CODE_RE.search(it['n
 V['symbols_tx_is_series_plus_etfs'] = (len(_SY['tx']) == len(CI.v27.SERIES) + _ETF_N)
 V['symbols_sina_excludes_hk_per_series_none'] = (
     len(_SY['sina']) == sum(1 for n, t, s in CI.v27.SERIES if s) + _ETF_N)
-V['symbols_expect_counts_are_computed_not_typed'] = (
+# 这条能证的是 expect 与派生列表长度不自相矛盾；它**不能**证"没抄数字"——把 29/20 同时抄进
+# expect 与列表长度两侧，它照样绿。所以名字只声称它实际做到的事，防的是实现改了列表却忘了改 expect。
+V['symbols_expect_counts_track_the_derived_lists'] = (
     _SY['expect']['tx'] == len(_SY['tx'])
     and _SY['expect']['sina'] == len(_SY['sina']) + 1)     # +1 是 fx_shkdcny
 V['symbols_without_numeric_code_are_not_collected'] = (
@@ -57,6 +59,19 @@ V['empty_form_probe_is_not_requested'] = (                 # 前置修正 H：b_
     not any('b_rt_' in c for _, c in _SY['sina'])
     and len(CI.SINA_HK_EMPTY_FORM) == 2
     and {c for _, c, _ in CI.SINA_HK_EMPTY_FORM} <= set(_SY['expect']['ohlc_missing_codes']))
+
+# ETF 的交易所位不是"看 6 位代码首位"读出来的：v25.ETF_POOL 记着这些 ETF 实测成功时用过的
+# 东财 secid，而 secid 的 1/0 ↔ 行情前缀 sh/sz 这层对应由 finance_deep_collector.py:339-341
+# 的六条同现记录给出（'sh000001'↔'1.000001'、'sz399001'↔'0.399001'、'sz399006'↔'0.399006'…）。
+# 这一条只做对接：不新增标的清单（ETF 集合仍从 allocations 派生），但把 etf_prefix 的输出
+# 钉在另一台主机的实测记录上——整条规则写反时，前六条判据全绿，只有这条会红。
+import finance_deep_collector_v25 as _V25      # 只用它模块级的 ETF_POOL 常量，不触发任何采集
+_EM_DIGIT = {s.split('.')[1]: s.split('.')[0] for s, _n in _V25.ETF_POOL}
+_EM_PREFIX = {'1': 'sh', '0': 'sz'}            # 约定，两条；出处见上，不是标的清单
+V['etf_exchange_bit_matches_collected_secids'] = (
+    sum(1 for _nm, sym in _SY['tx'] if sym[2:] in _EM_DIGIT) == _ETF_N
+    and all(sym == _EM_PREFIX[_EM_DIGIT[sym[2:]]] + sym[2:]
+            for _nm, sym in _SY['tx'] if sym[2:] in _EM_DIGIT))
 
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
