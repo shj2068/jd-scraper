@@ -740,6 +740,71 @@ def capture_tick(tier='ramp', now=None, led_path=None, frames_path=None,
     return row
 
 
+STOP_AFTER_STATUS = ('non_trading_holiday', 'session_close_h')
+
+
+def run_loop(tier='ramp', sleep=time.sleep, clock=dt.datetime.now, max_ticks=None,
+             tick_fn=None, led_path=None, frames_path=None):
+    """进程自持到收盘：帧由进程发，cron 每天只起这一个 python。
+
+    重启安全：cadence 判据来自台账的 last_tick_ts，不是内存；断帧由 capture_tick 记
+    skipped_ticks，不回补（历史分钟数据不可得，回补即编造）。
+    led_path/frames_path 同 capture_tick：验证器必须把循环写向 tempfile——周末分支与上限
+    分支都会 write_ledger，落在真台账上就留下一条 stop_reason='weekend'，而 tick_plan 对
+    任何 stop_reason 都返回 allow=False：验证器会把之后的每一个交易日都拦死。
+    """
+    caps = CAPS[tier]
+    tick = tick_fn or (lambda **k: capture_tick(tier=tier, led_path=led_path,
+                                                frames_path=frames_path, **k))
+    started = time.time()
+    done = 0
+    while True:
+        now = clock()
+        date8 = now.strftime('%Y%m%d')
+        led = load_ledger(date8, caps, led_path)
+        if led.get('stop_reason') == 'compliance_block':
+            print('[compliance_block] 硬停：整进程退出，登记不补齐（授权信号不可绕过）')
+            return 2
+        plan = tick_plan(led, caps, now.timestamp(), started)
+        if not plan['allow']:
+            if plan['reason'] in ('process_cap', 'total_cap') or str(
+                    plan['reason'] or '').startswith(('fuse', 'per_site_cap',
+                                                      'all_sites_dead', 'weekend',
+                                                      'ledger_unreadable')):   # 台账读不动也要退出：不在列表里就是 sleep(0) 的热自旋
+                led['stop_reason'] = led.get('stop_reason') or plan['reason']
+                write_ledger(led, led_path)
+                print('[退出] %s → 停摆原因 %s' % (now.strftime('%H:%M'), plan['reason']))
+                return 0
+            sleep(min(plan['wait_s'], MAX_SLEEP_S))
+            continue
+        if now.weekday() >= 5:
+            led['non_trading'] = True
+            led['stop_reason'] = 'weekend'
+            write_ledger(led, led_path)
+            print('[跳过] 周末不发请求（判据来自日历，请求由载荷自证留给交易日第一帧）')
+            return 0
+        row = tick()
+        led = load_ledger(date8, caps, led_path)
+        if led.get('stop_reason') == 'compliance_block' or (
+                row.get('stop_reason') == 'compliance_block'):
+            print('[compliance_block] 硬停：本帧即退出，不等到下一轮')
+            return 2
+        done += 1
+        print('[tick %s] %s 状态=%s 调用=%s 熔断计数=%s 断帧=%s' % (
+            row['seq'], now.strftime('%H:%M'), row['status'], led.get('calls_by_site'),
+            led.get('consecutive_fuse_by_site'), led.get('skipped_ticks')))
+        for key, b in (row.get('band_anchors') or {}).items():
+            print(format_band(key, b, BAND_POLICY))
+        if row.get('status') in STOP_AFTER_STATUS:
+            led['stop_reason'] = row['status']
+            write_ledger(led, led_path)
+            print('[退出] %s → 全天只花两次调用即确认，不重打' % row['status'])
+            return 0
+        if max_ticks is not None and done >= max_ticks:
+            return 0
+        sleep(caps['cadence_s'] + random.uniform(-caps['jitter_s'], caps['jitter_s']))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     tier = 'full' if '--tier-full' in argv else 'ramp'
@@ -752,7 +817,8 @@ def main(argv=None):
         print(json.dumps(row, ensure_ascii=False)[:ROW_PRINT_CHARS])
         print('[原始报时]', json.dumps(row['stamp_raw'], ensure_ascii=False))
         for key, b in row['band_anchors'].items():
-            print(format_band(key, b, BAND_POLICY))
+            notes = (row.get('band_notes') or {}).get(key) or []
+            print(format_band(key, dict(b, notes=notes), BAND_POLICY))
         for key, ns in (row['band_notes'] or {}).items():
             print('[带注]', key, '；'.join(ns))
         print('[窗口]', json.dumps(row['band_window'], ensure_ascii=False))
@@ -760,3 +826,7 @@ def main(argv=None):
         print('[不采]', build_symbols()['not_collected'])
         return 0
     return run_loop(tier)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

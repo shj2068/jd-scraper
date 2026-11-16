@@ -454,6 +454,77 @@ V['band_anchor_keys_are_the_allowed_five'] = (
 V['no_signal_emitted'] = (
     not (CI._keys_of(_row) & {'signal', 'weight', 'score', 'adj', 'ratchet', 'sigma_target'}))
 
+# ============ 判据 U：循环时序（注入时钟与 sleep，不真等）============
+# 每个用例一套 led_path/frames_path：共用台账会把上一个用例写下的 stop_reason /
+# last_tick_ts 带进下一个，判据就变成"顺序依赖"而不是"循环的算术"。
+_T9 = tempfile.mkdtemp(prefix='v28loop')
+_pre_real_led = (os.path.exists(CI.LEDGER_PATH),
+                 os.path.getsize(CI.LEDGER_PATH) if os.path.exists(CI.LEDGER_PATH) else -1,
+                 os.stat(CI.LEDGER_PATH).st_mtime if os.path.exists(CI.LEDGER_PATH) else -1)
+
+
+def _L9(name):
+    return os.path.join(_T9, 'led_' + name + '.json'), os.path.join(_T9, 'f_' + name + '.jsonl')
+
+
+class _Fake:
+    def __init__(self):
+        self.now = dt.datetime(2026, 11, 16, 9, 25)
+        self.slept = []
+        self.calls = 0
+    def clock(self):
+        return self.now
+    def sleep(self, s):
+        self.slept.append(s)
+        self.now = self.now + dt.timedelta(seconds=s)
+        self.calls += 1
+
+
+_L9a, _F9a = _L9('a')
+_f = _Fake()
+_rc = CI.run_loop(tier='ramp', sleep=_f.sleep, clock=_f.clock, max_ticks=3,
+                  led_path=_L9a, frames_path=_F9a,
+                  tick_fn=lambda **k: {'status': 'ok', 'session_date': '20261116',
+                                       'band_anchors': {}, 'unfilled_codes': [],
+                                       'stamp_raw': {}, 'src_checked': 'ok', 'seq': 1})
+V['loop_does_the_arithmetic_of_the_day'] = (_rc == 0 and _f.calls == 2)
+V['loop_sleeps_the_cadence_not_the_clock_drift'] = (
+    all(s >= CI.CAPS['ramp']['cadence_s'] * 0.8 for s in _f.slept))
+_L9b, _F9b = _L9('b')
+_f2 = _Fake()
+_f2.now = dt.datetime(2026, 11, 14, 10, 0)                       # 周六
+_rc2 = CI.run_loop(tier='ramp', sleep=_f2.sleep, clock=_f2.clock, max_ticks=99,
+                   led_path=_L9b, frames_path=_F9b,
+                   tick_fn=lambda **k: {'status': 'non_trading_holiday',
+                                        'session_date': None, 'band_anchors': {},
+                                        'unfilled_codes': [], 'stamp_raw': {},
+                                        'src_checked': 'weekend', 'seq': 1})
+V['weekend_exits_without_a_tick'] = (
+    _rc2 == 0 and _f2.calls == 0 and not os.path.exists(_F9b)
+    and json.load(open(_L9b, encoding='utf-8'))['stop_reason'] == 'weekend')
+_L9c, _F9c = _L9('c')
+_f3 = _Fake()
+_rc3 = CI.run_loop(tier='ramp', sleep=_f3.sleep, clock=_f3.clock, max_ticks=99,
+                   led_path=_L9c, frames_path=_F9c,
+                   tick_fn=lambda **k: {'status': 'session_close_h', 'session_date': '20261116',
+                                        'band_anchors': {}, 'unfilled_codes': [],
+                                        'stamp_raw': {}, 'src_checked': 'session_close_h',
+                                        'seq': 1})
+V['close_of_both_sessions_exits'] = (_rc3 == 0 and _f3.calls == 0)
+_L9d, _F9d = _L9('d')
+_f4 = _Fake()
+_rc4 = CI.run_loop(tier='ramp', sleep=_f4.sleep, clock=_f4.clock, max_ticks=99,
+                   led_path=_L9d, frames_path=_F9d,
+                   tick_fn=lambda **k: {'status': 'ok', 'session_date': '20261116',
+                                        'band_anchors': {}, 'unfilled_codes': [],
+                                        'stamp_raw': {}, 'src_checked': 'ok', 'seq': 1,
+                                        'stop_reason': 'compliance_block'})
+V['compliance_block_hard_stops'] = (_rc4 == 2 and _f4.calls == 0)
+_post_real_led = (os.path.exists(CI.LEDGER_PATH),
+                  os.path.getsize(CI.LEDGER_PATH) if os.path.exists(CI.LEDGER_PATH) else -1,
+                  os.stat(CI.LEDGER_PATH).st_mtime if os.path.exists(CI.LEDGER_PATH) else -1)
+V['loop_never_touches_the_real_ledger'] = (_pre_real_led == _post_real_led)
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'
