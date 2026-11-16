@@ -520,6 +520,45 @@ _rc4 = CI.run_loop(tier='ramp', sleep=_f4.sleep, clock=_f4.clock, max_ticks=99,
                                         'stamp_raw': {}, 'src_checked': 'ok', 'seq': 1,
                                         'stop_reason': 'compliance_block'})
 V['compliance_block_hard_stops'] = (_rc4 == 2 and _f4.calls == 0)
+_L9e, _F9e = _L9('e')
+_f5 = _Fake()
+_empty_band_row = {'status': 'ok', 'session_date': '20261116',
+                   'band_anchors': {'资金门': {'price': None, 'lo': None, 'hi': None,
+                                               'anchors': {'flow_last5_yi': None},
+                                               'spread': None, 'converged': False}},
+                   'band_notes': {'资金门': ['flow_history 无通信设备条目，本组不可判']},
+                   'unfilled_codes': [], 'stamp_raw': {}, 'src_checked': 'ok', 'seq': 1}
+_rc5 = CI.run_loop(tier='ramp', sleep=_f5.sleep, clock=_f5.clock, max_ticks=1,
+                   led_path=_L9e, frames_path=_F9e,
+                   tick_fn=lambda **k: dict(_empty_band_row))
+V['loop_survives_an_all_empty_anchor_group'] = (_rc5 == 0)
+_L9f, _F9f = _L9('f')
+CI.write_ledger({'date': '20261116', 'ticks': 1, 'stop_reason': 'session_close_h'}, _L9f)
+_f6 = _Fake()
+_f6.now = dt.datetime(2026, 11, 16, 10, 0)
+def _spin_guard(s):
+    _f6.sleep(s)
+    if len(_f6.slept) > 3:
+        raise RuntimeError('hot-spin: terminal stop_reason must exit, not sleep(0)')
+def _must_not_tick(**k):
+    raise AssertionError('tick must not run after a terminal stop_reason')
+_rc6 = CI.run_loop(tier='ramp', sleep=_spin_guard, clock=_f6.clock, max_ticks=99,
+                   led_path=_L9f, frames_path=_F9f, tick_fn=_must_not_tick)
+V['restart_after_terminal_status_exits'] = (_rc6 == 0 and _f6.calls == 0)
+_L9g, _F9g = _L9('g')
+_f7 = _Fake()
+def _tick_writes_ledger_then_closes(**k):
+    CI.write_ledger({'date': '20261116', 'ticks': 7, 'last_tick_ts': 1.0,
+                     'calls_by_site': {'tencent': 1, 'sina': 1}}, _L9g)
+    return {'status': 'session_close_h', 'session_date': '20261116',
+            'band_anchors': {}, 'unfilled_codes': [], 'stamp_raw': {},
+            'src_checked': 'session_close_h', 'seq': 7}
+_rc7 = CI.run_loop(tier='ramp', sleep=_f7.sleep, clock=_f7.clock, max_ticks=99,
+                   led_path=_L9g, frames_path=_F9g, tick_fn=_tick_writes_ledger_then_closes)
+_led_after = json.load(open(_L9g, encoding='utf-8'))
+V['loop_reloads_ledger_after_tick'] = (
+    _rc7 == 0 and _led_after.get('stop_reason') == 'session_close_h'
+    and _led_after.get('ticks') == 7)
 _post_real_led = (os.path.exists(CI.LEDGER_PATH),
                   os.path.getsize(CI.LEDGER_PATH) if os.path.exists(CI.LEDGER_PATH) else -1,
                   os.stat(CI.LEDGER_PATH).st_mtime if os.path.exists(CI.LEDGER_PATH) else -1)

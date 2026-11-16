@@ -767,7 +767,7 @@ def run_loop(tier='ramp', sleep=time.sleep, clock=dt.datetime.now, max_ticks=Non
             return 2
         plan = tick_plan(led, caps, now.timestamp(), started)
         if not plan['allow']:
-            if plan['reason'] in ('process_cap', 'total_cap') or str(
+            if plan['reason'] in ('process_cap', 'total_cap') or plan['reason'] in STOP_AFTER_STATUS or str(
                     plan['reason'] or '').startswith(('fuse', 'per_site_cap',
                                                       'all_sites_dead', 'weekend',
                                                       'ledger_unreadable')):   # 台账读不动也要退出：不在列表里就是 sleep(0) 的热自旋
@@ -794,7 +794,8 @@ def run_loop(tier='ramp', sleep=time.sleep, clock=dt.datetime.now, max_ticks=Non
             row['seq'], now.strftime('%H:%M'), row['status'], led.get('calls_by_site'),
             led.get('consecutive_fuse_by_site'), led.get('skipped_ticks')))
         for key, b in (row.get('band_anchors') or {}).items():
-            print(format_band(key, b, BAND_POLICY))
+            notes = (row.get('band_notes') or {}).get(key) or []
+            print(format_band(key, dict(b, notes=notes), BAND_POLICY))
         if row.get('status') in STOP_AFTER_STATUS:
             led['stop_reason'] = row['status']
             write_ledger(led, led_path)
