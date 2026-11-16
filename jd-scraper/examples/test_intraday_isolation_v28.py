@@ -110,6 +110,12 @@ V['sina_quote_stamp_normalizes_separated_date'] = (
 V['sina_fx_bid_is_the_hkd_cny_spot'] = (                 # fx 只有 ~11 个字段：形状分流必须在长度门槛之前
     _fx.get('bid') == 0.8503 and _fx.get('name') == '港元人民币'
     and _fx.get('prev_close') == 0.8501 and _fx.get('day_pct') == '0.12')
+_FX_REAL11 = ('var hq_str_fx_shkdcny="16:59:59,0.8503,0.8505,0.8501,0.8498,'
+              '0.8510,0.8490,0.0012,0.14,港元兑美元,0.14";')
+V['sina_fx_last_field_has_no_payload_tail'] = (          # 真实 fx 恰好 11 字段：末位就是 day_pct，不能带 `";`
+    CI.parse_sina(_FX_REAL11)[1].get('day_pct') == '0.14'
+    and CI.parse_sina(_FX_REAL11)[1].get('name') == '港元兑美元'
+    and CI.parse_sina(_FX_REAL11)[1].get('stamp_raw') == '16:59:59')
 V['sina_short_form_is_refused'] = (                    # s_ 前缀会让 v[30] 越界
     'sh601088' not in CI.parse_sina('var hq_str_s_sh601088="中国神华,39.0,1.2,123";')[0])
 V['last_failure_is_none_when_log_empty'] = (

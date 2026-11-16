@@ -131,14 +131,17 @@ def parse_sina(raw):
     """行情索引出处 finance_deep_collector_v25.py:113-132（必须全格式，s_ 短格式 v[30] 越界）。
     fx_ 行是另一种形状、总共约 11 个字段（v[0]时间 v[1]bid v[2]ask v[3]昨收 v[9]名 v[10]日涨跌），
     所以形状分流必须在行情长度门槛**之前**：顺序写反，整条 FX 通道会被 `len(v) < 32` 静默吃掉，
-    而它是我们唯一有成功证据的 HKDCNY 现汇来源。"""
+    而它是我们唯一有成功证据的 HKDCNY 现汇来源。
+    字段切割必须走 `_raw_segment`（只取引号内整段），不能 `line.split('="')[1]`——后者把行尾的 `";`
+    留在最后一个字段上。行情行有 v[31] 兜着，污染落在没人读的下标上；fx 恰好 11 字段时 v[10] 就是末位，
+    day_pct 会被静默存成 `0.14";`。"""
     quotes, fx = {}, {}
     for line in (raw or '').split('\n'):
         line = line.strip()
         if 'hq_str_' not in line or '="' not in line:
             continue
         key = line.split('hq_str_')[1].split('=')[0]
-        v = [x.strip('"') for x in line.split('="')[1].split(',')]
+        v = [x.strip() for x in _raw_segment(line).split(',')]
         try:
             if key.startswith('fx_'):
                 if len(v) < 11:
