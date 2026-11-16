@@ -150,6 +150,50 @@ CI.DC.API_LOG.extend(_LOG_BACKUP)
 V['last_failure_is_none_when_log_empty'] = (
     CI.last_failure() is None if not CI.DC.API_LOG else isinstance(CI.last_failure(), str))
 
+# ============ 判据 U：写入协议与标的完整性 ============
+_TMP = tempfile.mkdtemp(prefix='v28iso')
+# CAPS 常量本身是 Task 6 的产物，本 Task 的运行期还不存在——这里只给 load_ledger 一个 caps 形状。
+# cadence 的数值不在这里钉：tick_plan 用 `ledger.get('cadence_s') or caps['cadence_s']`，种子写错也会回落到 caps，
+# 真正的 cadence 判据在 Task 6。
+_led = CI.load_ledger('19991231', {'cadence_s': 3600})
+_led['calls_by_site']['tencent'] = 3
+CI.write_ledger(_led, path=os.path.join(_TMP, 'led.json'))
+V['ledger_atomic_roundtrip'] = (
+    json.load(open(os.path.join(_TMP, 'led.json'), encoding='utf-8'))['calls_by_site']
+    ['tencent'] == 3)
+V['ledger_path_is_not_the_daily_density_ledger'] = (
+    CI.LEDGER_PATH != getattr(CI.v27, 'LEDGER_PATH')
+    and not os.path.exists(CI.v27.LEDGER_PATH + '.tmp'))
+_CODE8 = '\n'.join(l for l in open(os.path.join(os.path.dirname(CI.__file__),
+                             'collector_intraday_v28.py'), encoding='utf-8')
+                  if not l.lstrip().startswith('#'))   # 整文件扫会把 Task 1 那句"绝不复用 save_ledger()"的注释也算成复用
+V['ledger_never_reuses_save_ledger'] = (
+    'save_ledger' not in _CODE8 and getattr(CI, 'save_ledger', None) is None)
+_rows = [os.path.join(_TMP, 'fr.jsonl'), os.path.join(_TMP, 'fr.jsonl')]
+CI.append_frame({'seq': 1, 'status': 'ok'}, path=_rows[0])
+CI.append_frame({'seq': 2, 'status': 'ok'}, path=_rows[0])
+V['jsonl_is_append_only_one_line_per_tick'] = (
+    len([l for l in open(_rows[0], encoding='utf-8') if l.strip()]) == 2
+    and json.loads(open(_rows[0], encoding='utf-8').readlines()[0])['seq'] == 1)
+_txp = {'sh601088': {'name': 'x', 'last': 39.0, 'pct': 1.0, 'amount_yi': 4.8,
+                     'quote_stamp': '20261116', 'quote_raw': '20261116150001'},
+        'hk01088': {'name': 'y', 'last': 43.36, 'pct': 0.5, 'amount_yi': 2.2,
+                    'quote_stamp': '20261116', 'quote_raw': '20261116160001'},
+        'sh510300': {'name': 'z', 'last': 0.0, 'pct': None, 'amount_yi': None,
+                     'quote_stamp': None, 'quote_raw': ''}}
+_snp = {'sh601088': {'name': 'x', 'close': 39.0, 'open': 38.9, 'high': 39.2,
+                      'low': 38.7, 'volume': 123456.0, 'amount_yi': 4.8,
+                      'quote_stamp': '20261116', 'quote_raw': '2026-11-16'}}
+_exp = {'tx': 3, 'sina': 2, 'ohlc_missing_codes': ['hk01088']}
+_mg = CI.merge_symbols(_txp, _snp, {'bid': 0.8503}, _exp)
+V['merged_row_keeps_both_sources'] = (
+    _mg['symbols']['sh601088']['high'] == 39.2 and _mg['symbols']['sh601088']['last'] == 39.0)
+V['zero_price_code_is_unfilled_not_silent'] = (
+    _mg['unfilled_codes'] == ['sh510300'])
+V['hk_ohlc_absence_is_registered_as_field_gap'] = (
+    _mg['unfilled_fields'] == ['hk01088'])
+V['fx_spot_is_on_the_row'] = (_mg['fx_hkd_cny'] == 0.8503)
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'

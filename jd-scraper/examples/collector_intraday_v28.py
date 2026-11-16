@@ -166,3 +166,96 @@ def parse_sina(raw):
         except (ValueError, IndexError):             # 单行解析炸了不拖垮整帧
             continue
     return quotes, fx
+
+
+def load_ledger(date8, caps, path=None):
+    """当日台账缺失就按 caps 新建，存在就只补缺失字段——重启后 cadence 靠它，不靠内存。
+
+    path 参数只为验证器存在：判据 6 的灰度上限会被验证器自己每次跑记的调用吃掉，
+    所以 Task 8 的验证器必须能把台账指向 tempfile。生产调用一律不传，走 LEDGER_PATH。
+    """
+    p = path or LEDGER_PATH
+    led = {}
+    if os.path.exists(p):
+        try:
+            with open(p, encoding='utf-8') as fh:      # 句柄必须在这里关掉：常驻进程随后要 os.replace 同一路径，
+                led = json.load(fh)                     # Windows 上目标文件被自己开着会让 replace 抛 PermissionError
+        except (ValueError, OSError):
+            led = {}
+    if led.get('date') != date8:
+        led = {'date': date8}
+    led.setdefault('as_of', None)
+    led.setdefault('ticks', 0)
+    led.setdefault('skipped_ticks', 0)
+    led.setdefault('calls_by_site', {})
+    led.setdefault('ok_by_site', {})
+    led.setdefault('consecutive_fuse_by_site', {})
+    led.setdefault('fuse_days_by_site', {})
+    led.setdefault('stamp_disagreement', 0)
+    led.setdefault('last_tick_ts', None)
+    led.setdefault('session_date', None)
+    led.setdefault('cadence_s', caps['cadence_s'])
+    led.setdefault('stop_reason', None)
+    led.setdefault('retired_site', None)
+    led.setdefault('non_trading', False)
+    led.setdefault('started_at', None)
+    return led
+
+
+def write_ledger(ledger, path=None):
+    p = path or LEDGER_PATH
+    ledger['as_of'] = dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(ledger, fh, ensure_ascii=False, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, p)
+
+
+def frame_path(date8, path=None):
+    return path or os.path.join(FRAME_DIR, f'{date8}.jsonl')
+
+
+def append_frame(row, path=None):
+    p = path or frame_path(row['date8'])
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def merge_symbols(tx, sina, fx, expect):
+    """腾讯供 last/pct/amount_yi/报时；新浪供 open/high/low/volume/prev_close。
+    无新浪源的港股 OHLC 只能缺着——本仓库没有腾讯那几位索引的证据（前置修正 D）。"""
+    symbols, unfilled_codes, unfilled_fields = {}, [], []
+    for code, t in tx.items():
+        s = sina.get(code) or {}
+        row = {'name': t.get('name') or s.get('name'), 'last': t.get('last'),
+               'pct': t.get('pct'), 'amount_yi': t.get('amount_yi'),
+               'prev_close': s.get('prev_close'), 'open': s.get('open'),
+               'high': s.get('high'), 'low': s.get('low'), 'volume': s.get('volume'),
+               'sina_stamp': s.get('quote_stamp'), 'quote_stamp': t.get('quote_stamp'),
+               'quote_raw': t.get('quote_raw')}
+        if not row['last'] or row['last'] <= 0:
+            unfilled_codes.append(code)
+            continue
+        if code in expect.get('ohlc_missing_codes', []) and row['high'] is None:
+            unfilled_fields.append(code)
+        symbols[code] = row
+    for code, s in sina.items():            # 腾讯没回这支、新浪回了：新浪行单独成立（fx 不进 quotes）
+        if code not in symbols:
+            symbols[code] = {'name': s.get('name'), 'last': s.get('close'),
+                             'pct': None, 'amount_yi': s.get('amount_yi'),
+                             'prev_close': s.get('prev_close'), 'open': s.get('open'),
+                             'high': s.get('high'), 'low': s.get('low'),
+                             'volume': s.get('volume'), 'sina_stamp': s.get('quote_stamp'),
+                             'quote_stamp': s.get('quote_stamp'),
+                             'quote_raw': s.get('quote_raw')}
+            if not s.get('close'):
+                unfilled_codes.append(code)
+                del symbols[code]
+    return {'symbols': symbols, 'unfilled_codes': sorted(unfilled_codes),
+            'unfilled_fields': sorted(unfilled_fields),
+            'fx_hkd_cny': (fx or {}).get('bid')}
