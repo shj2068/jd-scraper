@@ -299,3 +299,87 @@ def decide_session(tx_stamp, sina_stamp, today, hhmm, ledger, weekend=False):
             else 'session_close_a' if hhmm >= SESSION_TAIL_A else 'ok')
     return {'status': tail, 'session_date': session_date,
             'disagreement': disagreement, 'reason': tail}
+
+
+# 阈值先于结果写死（spec §7）。灰度 60 分钟是唯一的降险手段——满速是日更请求量的 2.6 倍。
+CAPS = {'ramp': {'cadence_s': 3600, 'jitter_s': 0, 'per_site': 8, 'total': 16,
+                 'ticks_per_day': 8, 'tier': 'ramp'},
+        'full': {'cadence_s': 300, 'jitter_s': 15, 'per_site': 80, 'total': 160,
+                 'ticks_per_day': 80, 'tier': 'full'}}
+FUSE_STREAK = 3          # 同站连续 3 次 transport/bot_wall → 当日整站停摆
+RETIRE_AFTER_DAYS = 2    # 连续 2 个交易日熔断 → 该站下线
+PROCESS_CAP_S = 7 * 3600  # 进程存活上限 7 h（09:25 起到 16:25 有余量，卡死也必然退出）
+SKIPPED_STATUSES = ('degraded', 'stamp_unparsable')   # spec §8 + §12 的两行，按帧计数
+
+
+def tick_plan(ledger, caps, now_ts, started_ts):
+    """唯一有权回答"这一帧该不该发"的函数：先判停摆与上限，再判 cadence 下限。"""
+    if ledger.get('stop_reason'):
+        if str(ledger['stop_reason']).startswith('fuse') and ledger.get('retired_site'):
+            return {'allow': False, 'wait_s': 0.0, 'reason': 'all_sites_dead'}
+        return {'allow': False, 'wait_s': 0.0, 'reason': str(ledger['stop_reason'])}
+    if started_ts and now_ts - started_ts >= PROCESS_CAP_S:
+        return {'allow': False, 'wait_s': 0.0, 'reason': 'process_cap'}
+    calls = ledger.get('calls_by_site') or {}
+    total = sum(calls.values())
+    if total >= caps['total']:
+        return {'allow': False, 'wait_s': 0.0, 'reason': 'total_cap'}
+    for site, n in calls.items():
+        if n >= caps['per_site'] and ledger.get('retired_site') != site:
+            return {'allow': False, 'wait_s': 0.0, 'reason': 'per_site_cap:%s' % site}
+    cadence = ledger.get('cadence_s') or caps['cadence_s']
+    last = ledger.get('last_tick_ts')
+    if last is not None:
+        wait = last + cadence * 0.8 - now_ts          # 判据 5 的 0.8 是容忍抖动，不是许可提前
+        if wait > 0:
+            return {'allow': False, 'wait_s': wait, 'reason': 'cadence_floor'}
+    return {'allow': True, 'wait_s': 0.0, 'reason': None}
+
+
+def record_tick(ledger, now_ts):
+    if ledger.get('started_at') is None:
+        ledger['started_at'] = now_ts
+    ledger['ticks'] = ledger.get('ticks', 0) + 1
+    ledger['last_tick_ts'] = now_ts
+
+
+def record_site_result(ledger, site, ok):
+    """只统计，不重试：被限速的主机不在本轮重试，下一个自然日才是它的下一次合法尝试。"""
+    ledger['calls_by_site'][site] = ledger['calls_by_site'].get(site, 0) + 1
+    if ok:
+        ledger['ok_by_site'][site] = ledger['ok_by_site'].get(site, 0) + 1
+        ledger['consecutive_fuse_by_site'][site] = 0
+        return 'ok'
+    streak = ledger['consecutive_fuse_by_site'].get(site, 0) + 1
+    ledger['consecutive_fuse_by_site'][site] = streak
+    ledger['ok_by_site'].setdefault(site, 0)
+    if streak >= FUSE_STREAK:
+        ledger['stop_reason'] = 'fuse:%s' % site
+        ledger['fuse_days_by_site'][site] = ledger['fuse_days_by_site'].get(site, 0) + 1
+        return 'fuse'
+    return 'failure'
+
+
+def missing_frames(ledger, caps, now_ts):
+    """进程死掉的那几个槽位——spec §6"断帧记入 skipped_ticks，不回补"里的那一半。
+
+    另一半（这一帧落下来了但没有可用数据）由 capture_tick 按 status 记，不在这里：
+    §8 说 `stamp_unparsable` 计入、§12 说 `no_data`/`parse` 计入而 `transport` 只计熔断。
+    这里只按台账自己的时间轴算缺口：从当日第一帧起按 cadence 本该有的帧数，减去已经落下
+    的与正要落下的这一帧。用"槽位数"而不是"距上一帧的间隔"：每次 fetch 后 `fetch()` 内置
+    `REQUEST_INTERVAL` 的 0.35 s 限速加上解析，真实间隔必然略大于 `cadence_s`，拿间隔算
+    会把每一帧都算成迟交、天天虚增断帧。缺口只登记不回补（历史分钟数据不可得，回补即编造）。
+    """
+    started = ledger.get('started_at')
+    if started is None or now_ts <= started:
+        return 0
+    cadence = ledger.get('cadence_s') or caps['cadence_s']
+    expected = 1 + int((now_ts - started) // cadence)
+    return max(0, expected - (ledger.get('ticks', 0) + 1))
+
+
+def apply_retirement(ledger, site):
+    if ledger['fuse_days_by_site'].get(site, 0) >= RETIRE_AFTER_DAYS:
+        ledger['retired_site'] = site
+        ledger['stop_reason'] = None            # 停摆从"当日"升级为"该站下线"，另一站继续
+    return ledger

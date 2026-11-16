@@ -251,6 +251,65 @@ V['weekend_shortcut_is_not_a_request'] = (
     CI.decide_session(None, None, '20261114', '10:00', _L, weekend=True)['reason']
     == 'weekend')
 
+# ============ 判据 5/6/10 + §7 阈值先写死 ============
+_C = CI.CAPS['ramp']
+V['caps_are_the_spec_numbers'] = (
+    _C['cadence_s'] == 3600 and _C['per_site'] == 8 and _C['total'] == 16
+    and CI.CAPS['full']['cadence_s'] == 300 and CI.CAPS['full']['per_site'] == 80
+    and CI.CAPS['full']['total'] == 160 and CI.FUSE_STREAK == 3
+    and CI.RETIRE_AFTER_DAYS == 2 and CI.PROCESS_CAP_S == 7 * 3600)
+_L6 = {'ticks': 1, 'last_tick_ts': 1000.0, 'cadence_s': 3600, 'calls_by_site': {},
+       'ok_by_site': {}, 'consecutive_fuse_by_site': {}, 'fuse_days_by_site': {},
+       'stamp_disagreement': 0, 'stop_reason': None, 'retired_site': None}
+V['cadence_floor_blocks_early_tick'] = (
+    CI.tick_plan(_L6, _C, 1000.0 + 3600 * 0.79, 0.0)['allow'] is False)
+V['cadence_floor_allows_after_it'] = (
+    CI.tick_plan(_L6, _C, 1000.0 + 3600 * 0.81, 0.0)['allow'] is True)
+V['per_site_cap_blocks_before_the_call'] = (
+    CI.tick_plan(dict(_L6, last_tick_ts=0.0, calls_by_site={'tencent': _C['per_site'],
+                       'sina': 0}), _C, 9e9, 0.0)['allow'] is False)
+V['total_cap_blocks_before_the_call'] = (
+    CI.tick_plan(dict(_L6, last_tick_ts=0.0, calls_by_site={'tencent': 8, 'sina': 8}),
+                 _C, 9e9, 0.0)['reason'] == 'total_cap')
+V['process_cap_exits'] = (
+    CI.tick_plan(dict(_L6, last_tick_ts=0.0), _C, 10.0 + CI.PROCESS_CAP_S + 1, 10.0)
+    ['reason'] == 'process_cap')
+_f = {'ticks': 0, 'last_tick_ts': None, 'cadence_s': 3600, 'calls_by_site': {},
+      'ok_by_site': {}, 'consecutive_fuse_by_site': {}, 'fuse_days_by_site': {},
+      'stamp_disagreement': 0, 'stop_reason': None, 'retired_site': None}
+CI.record_tick(_f, 1.0)
+_seq = [CI.record_site_result(_f, 'tencent', False) for _ in range(3)]
+V['fuse_stops_same_day'] = (
+    _seq[2] == 'fuse' and _f['stop_reason'] == 'fuse:tencent'
+    and CI.tick_plan(_f, _C, 9e9, 0.0)['allow'] is False)
+V['fuse_freezes_ok_count'] = (_f['ok_by_site']['tencent'] == 0)
+# Ruling 26 carry：台账读不动时 stop_reason='ledger_unreadable'，tick_plan 必须放行 allow=False。
+# 这条钉的是"任何非空 stop_reason 都拦"——具体字符串由 Task 4 的 unreadable_ledger 判据钉，这里不重复。
+# 删掉 plan:967-970 的 `if ledger.get('stop_reason'):` 整段，这条会红；只改 fuse 分支不会红（fuse 由另一条钉）。
+V['tick_plan_blocks_on_any_stop_reason'] = (
+    CI.tick_plan(dict(_f, stop_reason='ledger_unreadable'), _C, 9e9, 0.0)['allow'] is False
+    and CI.tick_plan(dict(_f, stop_reason='ledger_unreadable'), _C, 9e9, 0.0)['reason']
+    == 'ledger_unreadable')
+V['two_fuse_days_retire_the_site'] = (
+    CI.apply_retirement(dict(_f, fuse_days_by_site={'tencent': 2}), 'tencent')
+    ['retired_site'] == 'tencent')
+V['both_sites_fused_shuts_the_channel'] = (
+    CI.tick_plan(dict(_f, stop_reason='fuse:tencent',
+                      retired_site='sina'), _C, 9e9, 0.0)['reason'] == 'all_sites_dead')
+_L6B = dict(_f, skipped_ticks=0, calls_by_site={}, ok_by_site={},          # dict() 是浅拷贝：内层容器不给新的
+            consecutive_fuse_by_site={}, fuse_days_by_site={},             # 就会把上面 _seq 的 3 次失败算进本帧
+            stop_reason=None, retired_site=None)                           # 本帧要的是一份干净的计数器，不是 _seq 的残局
+for _site in ('tencent', 'sina'):
+    CI.record_site_result(_L6B, _site, False)
+V['failed_call_is_not_a_missing_frame'] = (
+    _L6B['skipped_ticks'] == 0 and _L6B['calls_by_site'] == {'tencent': 1, 'sina': 1}
+    and CI.SKIPPED_STATUSES == ('degraded', 'stamp_unparsable'))
+_L6C = dict(_f, started_at=0.0, ticks=1)
+V['frame_slots_lost_while_dead_are_counted_once'] = (
+    CI.missing_frames(_L6C, _C, 3600 * 3.2) == 2
+    and CI.missing_frames(_L6C, _C, 3600 * 1.005) == 0
+    and CI.missing_frames(dict(_f, started_at=None), _C, 3600 * 5) == 0)
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'
