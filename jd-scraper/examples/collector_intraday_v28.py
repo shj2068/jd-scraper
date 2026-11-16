@@ -682,61 +682,63 @@ def capture_tick(tier='ramp', now=None, led_path=None, frames_path=None,
         return {'status': 'blocked', 'reason': plan['reason'], 'seq': led['ticks'],
                 'src_checked': plan['reason']}
     got = grab_frame(symbols)
-    for site, tag in (('tencent', TX_TAG), ('sina', SINA_TAG)):
-        if not any(e.get('tag') == tag for e in DC.API_LOG):
-            continue
-        if record_site_result(led, site,
-                              not any(f['site'] == site for f in got['failures'])) == 'fuse':
-            apply_retirement(led, site)
-    if any(f['failure'] == 'compliance_block' for f in got['failures']):
-        led['stop_reason'] = 'compliance_block'
-    merged = merge_symbols(got['tx'], got['quotes'], got['fx'], symbols['expect'])
-    # "请求了、两条通道却都没回这支"是 merge_symbols 看不见的出口：它只拿到回来的两个字典，
-    # 没回来的代码既不在 symbols 也不在 unfilled_codes。不补这一刀，第 0 步的
-    # `unfilled_codes == []` 就证不了 ETF 交易所位被通道接受（前置修正 H 那条）——一支被静默
-    # 丢弃的标的会让它照样绿。请求清单在这里现成可得，所以补在这一层，不动 merge_symbols 的签名。
-    for rc in {c for _, c in symbols['tx']} | {c for _, c in symbols['sina']}:
-        if rc not in merged['symbols'] and rc not in merged['unfilled_codes']:
-            merged['unfilled_codes'].append(rc)
-    merged['unfilled_codes'].sort()
-    tx_stamps = [t['quote_stamp'] for t in got['tx'].values() if t.get('quote_stamp')]
-    sina_stamps = [q['quote_stamp'] for q in got['quotes'].values() if q.get('quote_stamp')]
-    dec = decide_session(min(tx_stamps) if tx_stamps else None,
-                         min(sina_stamps) if sina_stamps else None,
-                         date8, now.strftime('%H:%M'), led, weekend=now.weekday() >= 5)
-    status = dec['status']
-    if got['failures'] and status == 'ok':
-        status = 'degraded'
-    if dec['disagreement']:
-        led['stamp_disagreement'] = led.get('stamp_disagreement', 0) + 1
-    if status in SKIPPED_STATUSES:
-        led['skipped_ticks'] = led.get('skipped_ticks', 0) + 1
-    with open(DEEP_OUT, encoding='utf-8') as _fd, open(METRICS_OUT, encoding='utf-8') as _fm:
-        bands = derive_bands(json.load(_fd), json.load(_fm))   # 两只句柄先关掉再落帧：
-        # 同一次 tick 随后要 os.replace 台账，Windows 上不关句柄会让那次 replace 抛 PermissionError
-    for key, b in bands['bands'].items():
-        b['price'] = (merged['symbols'].get(key.split('#')[0]) or {}).get('last')
-    led['skipped_ticks'] = (led.get('skipped_ticks', 0)
-                            + missing_frames(led, caps, now.timestamp()))
-    led['session_date'] = dec['session_date'] or led.get('session_date')
-    led['cadence_s'] = caps['cadence_s']
-    record_tick(led, now.timestamp())
-    row = {'ts_local': now.strftime('%Y-%m-%d %H:%M:%S'), 'date8': date8,
-           'session_date': dec['session_date'], 'src_checked': dec['reason'],
-           'seq': led['ticks'], 'fx_hkd_cny': merged['fx_hkd_cny'],
-           'symbols': merged['symbols'],
-           'calls': sum(led['calls_by_site'].values()),
-           'ok': sum(led['ok_by_site'].values()),
-           'failures': got['failures'], 'status': status,
-           'stamp_disagreement': led['stamp_disagreement'],
-           'band_anchors': band_row_view(bands['bands']),
-           'band_notes': bands['notes'], 'band_window': bands['window'],
-           'unfilled_codes': merged['unfilled_codes'],
-           'unfilled_fields': merged['unfilled_fields'],
-           'stamp_raw': got['stamp_raw'], 'cadence_s': caps['cadence_s'],
-           'cadence_forced': forced}
-    append_frame(row, frames_path)
-    write_ledger(led, led_path)
+    try:
+        for site, tag in (('tencent', TX_TAG), ('sina', SINA_TAG)):
+            if not any(e.get('tag') == tag for e in DC.API_LOG):
+                continue
+            if record_site_result(led, site,
+                                  not any(f['site'] == site for f in got['failures'])) == 'fuse':
+                apply_retirement(led, site)
+        if any(f['failure'] == 'compliance_block' for f in got['failures']):
+            led['stop_reason'] = 'compliance_block'
+        merged = merge_symbols(got['tx'], got['quotes'], got['fx'], symbols['expect'])
+        # "请求了、两条通道却都没回这支"是 merge_symbols 看不见的出口：它只拿到回来的两个字典，
+        # 没回来的代码既不在 symbols 也不在 unfilled_codes。不补这一刀，第 0 步的
+        # `unfilled_codes == []` 就证不了 ETF 交易所位被通道接受（前置修正 H 那条）——一支被静默
+        # 丢弃的标的会让它照样绿。请求清单在这里现成可得，所以补在这一层，不动 merge_symbols 的签名。
+        for rc in {c for _, c in symbols['tx']} | {c for _, c in symbols['sina']}:
+            if rc not in merged['symbols'] and rc not in merged['unfilled_codes']:
+                merged['unfilled_codes'].append(rc)
+        merged['unfilled_codes'].sort()
+        tx_stamps = [t['quote_stamp'] for t in got['tx'].values() if t.get('quote_stamp')]
+        sina_stamps = [q['quote_stamp'] for q in got['quotes'].values() if q.get('quote_stamp')]
+        dec = decide_session(min(tx_stamps) if tx_stamps else None,
+                             min(sina_stamps) if sina_stamps else None,
+                             date8, now.strftime('%H:%M'), led, weekend=now.weekday() >= 5)
+        status = dec['status']
+        if got['failures'] and status == 'ok':
+            status = 'degraded'
+        if dec['disagreement']:
+            led['stamp_disagreement'] = led.get('stamp_disagreement', 0) + 1
+        if status in SKIPPED_STATUSES:
+            led['skipped_ticks'] = led.get('skipped_ticks', 0) + 1
+        with open(DEEP_OUT, encoding='utf-8') as _fd, open(METRICS_OUT, encoding='utf-8') as _fm:
+            bands = derive_bands(json.load(_fd), json.load(_fm))   # 两只句柄先关掉再落帧：
+            # 同一次 tick 随后要 os.replace 台账，Windows 上不关句柄会让那次 replace 抛 PermissionError
+        for key, b in bands['bands'].items():
+            b['price'] = (merged['symbols'].get(key.split('#')[0]) or {}).get('last')
+        led['skipped_ticks'] = (led.get('skipped_ticks', 0)
+                                + missing_frames(led, caps, now.timestamp()))
+        led['session_date'] = dec['session_date'] or led.get('session_date')
+        led['cadence_s'] = caps['cadence_s']
+        record_tick(led, now.timestamp())
+        row = {'ts_local': now.strftime('%Y-%m-%d %H:%M:%S'), 'date8': date8,
+               'session_date': dec['session_date'], 'src_checked': dec['reason'],
+               'seq': led['ticks'], 'fx_hkd_cny': merged['fx_hkd_cny'],
+               'symbols': merged['symbols'],
+               'calls': sum(led['calls_by_site'].values()),
+               'ok': sum(led['ok_by_site'].values()),
+               'failures': got['failures'], 'status': status,
+               'stamp_disagreement': led['stamp_disagreement'],
+               'band_anchors': band_row_view(bands['bands']),
+               'band_notes': bands['notes'], 'band_window': bands['window'],
+               'unfilled_codes': merged['unfilled_codes'],
+               'unfilled_fields': merged['unfilled_fields'],
+               'stamp_raw': got['stamp_raw'], 'cadence_s': caps['cadence_s'],
+               'cadence_forced': forced}
+        append_frame(row, frames_path)
+    finally:
+        write_ledger(led, led_path)
     return row
 
 

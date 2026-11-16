@@ -564,6 +564,74 @@ _post_real_led = (os.path.exists(CI.LEDGER_PATH),
                   os.stat(CI.LEDGER_PATH).st_mtime if os.path.exists(CI.LEDGER_PATH) else -1)
 V['loop_never_touches_the_real_ledger'] = (_pre_real_led == _post_real_led)
 
+_ROWS = []
+if os.path.isdir(CI.FRAME_DIR):
+    for fn in sorted(os.listdir(CI.FRAME_DIR)):
+        if fn.endswith('.jsonl'):
+            _ROWS += [json.loads(l) for l in
+                      open(os.path.join(CI.FRAME_DIR, fn), encoding='utf-8') if l.strip()]
+_last = _ROWS[-1] if _ROWS else {}
+V['gbk_ok_and_symbols_complete'] = (
+    len(_ROWS) > 0
+    and sum(1 for c, r in (_last.get('symbols') or {}).items()
+            if c.startswith(('sh', 'sz', 'hk'))) >= 1
+    and _last.get('unfilled_codes') == []
+    and all((r.get('last') or 0) > 0 for r in (_last.get('symbols') or {}).values()))
+V['online_frame_stamp_matches_filename'] = (
+    all(r['session_date'] == r['date8'] or r.get('status') in
+        ('non_trading_holiday', 'stamp_unparsable')
+        for r in _ROWS if r.get('date8')))
+
+
+def _ts_of(r):
+    return dt.datetime.strptime(r['ts_local'], '%Y-%m-%d %H:%M:%S').timestamp()
+
+
+_by_day = {}
+for _r in _ROWS:
+    if _r.get('ts_local') and _r.get('date8') and not _r.get('cadence_forced'):
+        _by_day.setdefault(_r['date8'], []).append(_ts_of(_r))
+_gaps = [b - a for _seq in _by_day.values() for a, b in zip(_seq, _seq[1:])]
+V['online_cadence_floor_respected'] = (
+    len(_gaps) == 0 or all(g >= CI.CAPS['ramp']['cadence_s'] * 0.8 for g in _gaps))
+V['forced_frames_are_marked_and_excluded'] = (
+    all('cadence_forced' in r and r.get('ts_local') and r.get('date8') for r in _ROWS)
+    and sum(len(_v) for _v in _by_day.values())
+    == sum(1 for r in _ROWS if not r['cadence_forced']))
+
+# ---- Ruling 37 注入判据：取数后任何异常都不得丢预算记账（task-8-review I3）----
+# 灰度期最重约束是合规面：calls_by_site 丢记账 = 重试可突破 per_site=8/total=16。
+# socket shim 下 capture_tick 走完整路径（判据 8 已证），在 append_frame 注入 OSError，
+# 断言异常之后台账仍记下了两站各 1 次调用。补丁前此判据必红（异常直接穿透，台账不落盘）。
+_T10F = tempfile.mkdtemp(prefix='v28finally')
+_L10F = os.path.join(_T10F, 'led.json')
+_F10F = os.path.join(_T10F, 'f.jsonl')
+_orig_append = CI.append_frame
+
+
+def _append_boom(row, path=None):
+    raise OSError('injected: frame disk full')
+
+
+CI.append_frame = _append_boom
+try:
+    try:
+        CI.capture_tick(tier='ramp', now=dt.datetime(2026, 11, 16, 10, 0),
+                        led_path=_L10F, frames_path=_F10F)
+    except OSError:
+        pass
+finally:
+    CI.append_frame = _orig_append
+V['ledger_written_even_if_frame_append_fails'] = (
+    os.path.exists(_L10F)
+    and json.load(open(_L10F, encoding='utf-8'))['calls_by_site'] == {'tencent': 1, 'sina': 1})
+
+EXPECTED_JUDGEMENTS = 93      # Task 1–10 追加的判据总数，与验收行 `[93/93]` 同数（92 条实现 + 这条计数钉）
+                              # Ruling 35：Task 9 修复轮 1 追加 3 条（84→87），级联 89→92
+                              # Ruling 37/38：Task 10 注入判据再 +1（87 基 + 5 线上 + 1 注入 = 93）
+V['verifier_judgement_count_pinned'] = (len(V) + 1 == EXPECTED_JUDGEMENTS)   # +1：本条此刻还没进 V——
+                                                           # 写成 len(V) == 92 就永远差一条，判据自己红给自己
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'
