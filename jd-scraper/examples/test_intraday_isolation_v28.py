@@ -107,17 +107,46 @@ V['sina_ohlc_from_evidenced_indices'] = (
     and _q['sh601088']['amount_yi'] == round(480000000.00 / 1e8, 4))
 V['sina_quote_stamp_normalizes_separated_date'] = (
     _q['sh601088']['quote_stamp'] == '20261116')
-V['sina_fx_bid_is_the_hkd_cny_spot'] = (                 # fx 只有 ~11 个字段：形状分流必须在长度门槛之前
+V['sina_fx_bid_is_the_hkd_cny_spot'] = (                 # fx 比行情行短得多：形状分流必须在长度门槛之前
     _fx.get('bid') == 0.8503 and _fx.get('name') == '港元人民币'
     and _fx.get('prev_close') == 0.8501 and _fx.get('day_pct') == '0.12')
-_FX_REAL11 = ('var hq_str_fx_shkdcny="16:59:59,0.8503,0.8505,0.8501,0.8498,'
-              '0.8510,0.8490,0.0012,0.14,港元兑美元,0.14";')
-V['sina_fx_last_field_has_no_payload_tail'] = (          # 真实 fx 恰好 11 字段：末位就是 day_pct，不能带 `";`
-    CI.parse_sina(_FX_REAL11)[1].get('day_pct') == '0.14'
-    and CI.parse_sina(_FX_REAL11)[1].get('name') == '港元兑美元'
-    and CI.parse_sina(_FX_REAL11)[1].get('stamp_raw') == '16:59:59')
+_FX_11_FIELDS = ('var hq_str_fx_shkdcny="16:59:59,0.8503,0.8505,0.8501,0.8498,'
+                 '0.8510,0.8490,0.0012,0.14,港元兑人民币,0.14";')
+V['sina_fx_last_field_has_no_payload_tail'] = (          # 恰好 11 字段是 `len(v) < 11` 放行的最短合法形状，不是生产形状
+    CI.parse_sina(_FX_11_FIELDS)[1].get('day_pct') == '0.14'
+    and CI.parse_sina(_FX_11_FIELDS)[1].get('name') == '港元兑人民币'
+    and CI.parse_sina(_FX_11_FIELDS)[1].get('stamp_raw') == '16:59:59')
+# 下一条把 FX 的下标映射钉在 v25 的成功产物上：DEEP_OUT['fx_spot_cross_check']['fx_shkdcny'] 存着当年按
+# vals[0]/[1]/[2]/[3]/[9]/[10] 读出来的 time/bid/ask/prev_close/name/day_pct，以及真实字段数 raw_n（实测 18）。
+# 用它反向拼一条响应、整条记录逐键比对——身份键 'pair' 也一起被钉住。18 字段时旧切割污染的是没人读的 v[17]，
+# 所以上一条才用 11 字段这个门槛边界构造：它证明的是接缝，不是生产形状。
+_FXR = json.load(open(CI.DEEP_OUT, encoding='utf-8'))['fx_spot_cross_check']['fx_shkdcny']
+_FXF = ['0'] * _FXR['raw_n']
+for _i, _v in ((0, _FXR['time']), (1, str(_FXR['bid'])), (2, str(_FXR['ask'])),
+               (3, str(_FXR['prev_close'])), (9, _FXR['name']), (10, _FXR['day_pct'])):
+    _FXF[_i] = _v
+V['sina_fx_indices_match_the_collected_record'] = (
+    CI.parse_sina('var hq_str_fx_shkdcny="' + ','.join(_FXF) + '";')[1] ==
+    {'pair': 'fx_shkdcny', 'bid': _FXR['bid'], 'ask': _FXR['ask'],
+     'prev_close': _FXR['prev_close'], 'name': _FXR['name'],
+     'day_pct': _FXR['day_pct'], 'stamp_raw': _FXR['time']}
+    and _FXR['raw_n'] > 11)                             # 生产形状确实比上一条的边界构造长——这句话本身也是判据
+V['sina_unterminated_quote_is_dropped_not_stored'] = (   # 载荷引号没闭合：整条放弃，绝不把半截尾巴当数据存
+    CI.parse_sina(_FX_11_FIELDS.rstrip('";')) == ({}, {}))
+# 短格式不入库——这条钉的是"结果"。删掉 `len(v) < 32` 门槛后 v[30] 抛 IndexError、被同一行的 except 吞掉，
+# 结果一样，所以它证明不了门槛还在；门槛的意义是不靠异常控制流把短格式挡在库外。
 V['sina_short_form_is_refused'] = (                    # s_ 前缀会让 v[30] 越界
     'sh601088' not in CI.parse_sina('var hq_str_s_sh601088="中国神华,39.0,1.2,123";')[0])
+_LOG_BACKUP = list(CI.DC.API_LOG)                      # 就地改完立刻还原：验证器不把自己的台账留在进程里
+CI.DC.API_LOG.extend([{'tag': 'v28-tx', 'failure': 'transport'},
+                      {'tag': 'v28-tx', 'failure': 'parse'},
+                      {'tag': 'v28-sina', 'failure': 'bot_wall'}])  # 尾条故意是另一个 tag 的：按位置取就会取错
+V['last_failure_tag_picks_its_own_entry'] = (          # 把 tag 过滤改成按位置取尾条，这一条会红
+    CI.last_failure('v28-tx') == 'parse'
+    and CI.last_failure('v28-sina') == 'bot_wall'
+    and CI.last_failure('v28-none') is None)
+del CI.DC.API_LOG[:]
+CI.DC.API_LOG.extend(_LOG_BACKUP)
 V['last_failure_is_none_when_log_empty'] = (
     CI.last_failure() is None if not CI.DC.API_LOG else isinstance(CI.last_failure(), str))
 
