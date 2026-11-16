@@ -42,3 +42,44 @@ def stamp8(raw):
 
 def today8(now=None):
     return (now or dt.datetime.now()).strftime('%Y%m%d')
+
+
+# 新浪港股指数形式：spec §9.1 依 finance_api_probe.py:56 记了两条。该 probe 自己的产物
+# （data/finance_api_probe_20261109.json）里这两条的载荷是空串——200/53B/`hq_str_b_rt_hsi="";`。
+# 所以它们**不进新浪请求表**，只在这里留名留证据，等哪天有实测的形式再换（前置修正 H）。
+SINA_HK_EMPTY_FORM = [('恒生指数', 'hkHSI', 'b_rt_hsi'), ('恒生科技', 'hkHSTECH', 'b_rt_hkHSTECH')]
+ETF_CODE_RE = re.compile(r'\((\d{6})\)')
+TOOL_NAME_RE = re.compile(r'ETF|指数化工具')
+
+
+def etf_prefix(code):
+    """5x/6x → sh，其余 → sz。规则抄自 SERIES 既有形式，但对 ETF 本身无证据，
+    因此第 0 步必须打印 unfilled_codes 兜底：非空就改这条规则，不是放过那一帧。"""
+    return 'sh' if code[0] in '56' else 'sz'
+
+
+def build_symbols():
+    tx, sina, not_collected, items = [], [], [], []
+    for name, tx_sym, sina_sym in v27.SERIES:
+        tx.append((name, tx_sym))
+        if sina_sym:
+            sina.append((name, sina_sym))
+    allocations = json.load(open(METRICS_OUT, encoding='utf-8'))['allocations_v27']
+    for sleeve in allocations.values():
+        for item in (sleeve.get('items') or []):
+            if not isinstance(item, dict) or 'name' not in item:
+                continue
+            items.append(item)
+            m = ETF_CODE_RE.search(item['name'])
+            if m:
+                sym = etf_prefix(m.group(1)) + m.group(1)
+                tx.append((item['name'], sym))
+                sina.append((item['name'], sym))
+            elif TOOL_NAME_RE.search(item['name']):
+                not_collected.append(item['name'])   # 自称指数工具却没有数字代码 → 登记不采
+    covered = {c for _, c in sina}
+    ohlc_missing = [c for _, c in tx if c not in covered]
+    return {'tx': tx, 'sina': sina, 'fx': 'fx_shkdcny', 'not_collected': not_collected,
+            'allocations_items': items,
+            'expect': {'tx': len(tx), 'sina': len(sina) + 1,
+                       'ohlc_missing_codes': ohlc_missing}}

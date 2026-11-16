@@ -37,6 +37,27 @@ V['stamp8_returns_none_when_date_not_evidenced'] = (
 V['today8_uses_full_date_not_string_prefix'] = (
     CI.today8(dt.datetime(2026, 11, 16, 9, 30)) == '20261116')
 
+# ============ 判据 U：标的集是派生的，不是自带第二把尺子 ============
+_SY = CI.build_symbols()
+_ETF_N = sum(1 for it in _SY['allocations_items'] if CI.ETF_CODE_RE.search(it['name']))
+V['symbols_tx_is_series_plus_etfs'] = (len(_SY['tx']) == len(CI.v27.SERIES) + _ETF_N)
+V['symbols_sina_excludes_hk_per_series_none'] = (
+    len(_SY['sina']) == sum(1 for n, t, s in CI.v27.SERIES if s) + _ETF_N)
+V['symbols_expect_counts_are_computed_not_typed'] = (
+    _SY['expect']['tx'] == len(_SY['tx'])
+    and _SY['expect']['sina'] == len(_SY['sina']) + 1)     # +1 是 fx_shkdcny
+V['symbols_without_numeric_code_are_not_collected'] = (
+    _SY['not_collected'] == ['可转债ETF/指数化工具(中证转债)'])
+V['ordinary_stock_items_are_not_declared_uncollected'] = (
+    not any(('长江电力' in n) or n.endswith('H') for n in _SY['not_collected']))
+V['ohlc_gap_is_registered_not_guessed'] = (
+    sorted(_SY['expect']['ohlc_missing_codes']) == sorted(
+        {t for n, t, s in CI.v27.SERIES if s is None}))    # 实测 10 条，逐字来自 SERIES
+V['empty_form_probe_is_not_requested'] = (                 # 前置修正 H：b_rt_* 实测空串
+    not any('b_rt_' in c for _, c in _SY['sina'])
+    and len(CI.SINA_HK_EMPTY_FORM) == 2
+    and {c for _, c, _ in CI.SINA_HK_EMPTY_FORM} <= set(_SY['expect']['ohlc_missing_codes']))
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'
