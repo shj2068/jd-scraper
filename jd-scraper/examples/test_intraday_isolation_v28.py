@@ -377,6 +377,83 @@ V['format_band_survives_a_missing_price'] = (
                                             'anchors': {'a': 1.0, 'b': 1.01},
                                             'spread': 0.01, 'converged': True, 'notes': []}))
 
+# ============ 判据 1/2/3/4：隔离由 grep 与哈希证明 ============
+_EX = ['analyze_v27.py', 'audit_unavailable_claims_v29.py', 'test_chinabond_anchor_v210.py',
+       'test_unavailable_claims_v29.py', 'test_daily_guard_v27.py',
+       'generate_ah_share_data_report_v7.py', 'generate_spring_festival_strategy_v7.py',
+       'generate_coverage_audit_v27.py', 'collector_daily_v27.py', 'finance_deep_collector_v27.py']
+_SIDE_TOKENS = ['collector_intraday_v28', 'data/intraday', 'intraday_ledger',
+                'band_anchors', 'quote_stamp', 'unfilled_codes']
+_HERE = os.path.dirname(CI.__file__)
+_hits = [(f, tok) for f in _EX for tok in _SIDE_TOKENS
+         if tok in open(os.path.join(_HERE, f), encoding='utf-8').read()]
+V['daily_chain_never_reads_intraday'] = (_hits == [])
+_T8 = tempfile.mkdtemp(prefix='v28tick')
+_L8 = os.path.join(_T8, 'led.json')
+_F8 = os.path.join(_T8, 'f.jsonl')
+
+
+def _side_state():
+    """旁路自己那两处落盘点的快照：台账内容 + 帧目录清单 + 每个帧文件的大小/时间。"""
+    st = {CI.LEDGER_PATH: (os.path.getsize(CI.LEDGER_PATH), os.path.getmtime(CI.LEDGER_PATH))
+          if os.path.exists(CI.LEDGER_PATH) else None}
+    if os.path.isdir(CI.FRAME_DIR):
+        st[CI.FRAME_DIR] = sorted(os.listdir(CI.FRAME_DIR))
+        for fn in st[CI.FRAME_DIR]:
+            p = os.path.join(CI.FRAME_DIR, fn)
+            st[p] = (os.path.getsize(p), os.path.getmtime(p))
+    return st
+
+
+def _clv():
+    """判据 3 的量具：日更指标里 call_ledger_v27 的三项计数。键名逐字取 `analyze_v27.py:58-61`
+    实测的 `total/ok/committed`（spec §10 判据 3 写的 `total_calls` 是口径名，仓库里没这个键）。"""
+    with open(CI.METRICS_OUT, encoding='utf-8') as fh:
+        m = json.load(fh).get('call_ledger_v27') or {}
+    return {k: m.get(k) for k in ('total', 'ok', 'committed')}
+
+
+_before = CI.selfcheck_artifacts()
+_clv_before = _clv()
+_pre_side = _side_state()
+_row = CI.capture_tick(tier='ramp', now=dt.datetime(2026, 11, 16, 10, 0),
+                       led_path=_L8, frames_path=_F8)
+_after = CI.selfcheck_artifacts()
+V['daily_artifacts_untouched'] = (
+    _before == _after and len(_before) == 8
+    and all(isinstance(h, list) and len(h) == 3 for h in _before.values()))
+V['call_ledger_not_polluted'] = (
+    _clv_before == _clv() and _clv_before['total'] is not None)
+V['verifier_run_writes_only_tempfiles'] = (
+    os.path.exists(_L8) and os.path.exists(_F8) and _pre_side == _side_state())
+V['shimmed_run_makes_no_disk_change'] = (_after == CI.selfcheck_artifacts())
+V['shimmed_run_is_an_honest_empty_frame'] = (
+    _row['status'] == 'stamp_unparsable'
+    and [f['failure'] for f in _row['failures']] == ['transport', 'transport']
+    and _row['symbols'] == {} and _row['session_date'] is None
+    and _row['calls'] == 2 and _row['ok'] == 0 and _row['seq'] == 1)
+_REQ8 = sorted({c for _, c in _SY['tx']} | {c for _, c in _SY['sina']})
+V['requested_but_absent_codes_are_registered'] = (          # 前置修正 H 的证法：被静默丢弃的标的必须现身在这里
+    _row['unfilled_codes'] == _REQ8 and _row['symbols'] == {})
+V['shimmed_unparsable_frame_is_registered_as_skipped'] = (
+    json.load(open(_L8, encoding='utf-8'))['skipped_ticks'] == 1)
+_sites = {str(e.get('url', '')) for e in CI.DC.API_LOG}
+V['push2_never_called'] = (
+    not any(('push2' in u) or ('eastmoney' in u) for u in _sites))
+V['only_two_sites_are_touched'] = (
+    {e.get('site') for e in CI.DC.API_LOG} <= {'tencent', 'sina'})
+V['transport_is_not_retried'] = (
+    sum(1 for e in CI.DC.API_LOG if e.get('url', '').startswith(CI.TX_URL)) <= 1)
+V['row_schema_is_the_spec_one'] = (
+    {'ts_local', 'session_date', 'src_checked', 'seq', 'fx_hkd_cny', 'symbols',
+     'calls', 'ok', 'failures', 'status', 'stamp_disagreement', 'band_anchors',
+     'unfilled_codes', 'unfilled_fields', 'date8'} <= set(_row))
+V['band_anchor_keys_are_the_allowed_five'] = (
+    len(_row['band_anchors']) == 8
+    and all(set(b) == set(CI.BAND_ROW_KEYS) for b in _row['band_anchors'].values()))
+V['no_signal_emitted'] = (
+    not (CI._keys_of(_row) & {'signal', 'weight', 'score', 'adj', 'ratchet', 'sigma_target'}))
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'

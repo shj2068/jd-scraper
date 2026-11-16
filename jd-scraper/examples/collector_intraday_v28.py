@@ -612,3 +612,151 @@ def format_band(key, b, band_policy=None):
                                    anchor_note=note)
     return TPL_BAND_IN.format(key=key, price=fmt_price(b['price']), lo=b['lo'], hi=b['hi'],
                               spread=b['spread'], anchor_note=note)
+
+
+def grab_frame(symbols):
+    """一次 tick 恰好两次调用：一腾讯（全量 code 逗号拼），一新浪（全格式，含 fx）。
+
+    每个 URL 一支逗号拼到底，不分页、不重试（retries=0）；失败类别按 tag 从 API_LOG 认领。
+    """
+    tx_url = TX_URL + ','.join(c for _, c in symbols['tx'])
+    sina_url = SINA_URL + ','.join([c for _, c in symbols['sina']] + [symbols['fx']])
+    tx_raw = DC.fetch(tx_url, referer=TX_REF, encoding='gbk', raw=True, retries=0,
+                      tag=TX_TAG, site='tencent', tier='tier0_api', soft=True)
+    sina_raw = DC.fetch(sina_url, referer=SINA_REF, encoding='gbk', raw=True, retries=0,
+                        tag=SINA_TAG, site='sina', tier='tier0_api', soft=True)
+    tx = parse_tencent(tx_raw)
+    quotes, fx = parse_sina(sina_raw)
+    failures = []
+    for site, tag in (('tencent', TX_TAG), ('sina', SINA_TAG)):
+        fl = last_failure(tag)
+        if fl and fl != 'ok':
+            failures.append({'site': site, 'failure': fl})
+    return {'tx_raw': tx_raw, 'sina_raw': sina_raw, 'tx': tx,
+            'quotes': quotes, 'fx': fx, 'failures': failures,
+            'stamp_raw': {'tencent_f30': [t.get('quote_raw')
+                                          for t in list(tx.values())[:1]],
+                          'sina_v30': [q.get('quote_raw')
+                                       for q in list(quotes.values())[:1]]}}
+
+
+def selfcheck_artifacts():
+    """判据 2 的量具：spec §10 判据 2 点名的八件日更产物（五份 JSON + 三份 v7 PDF）的
+    (mtime,size,sha1)。旁路跑一帧前后各调一次，两个字典必须全等——这比"我没写它们"可靠。
+    路径逐个实测存在；缺件时值是 None，判据侧用 isinstance 兜，宁可红也不崩。"""
+    targets = [DEEP_OUT, METRICS_OUT, v27.FRESH_PATH, v27.LEDGER_PATH,
+               os.path.join(DATA, 'evolution_journal.json'),
+               os.path.join(DATA, 'ah_share_coverage_audit_v27.pdf'),
+               os.path.join(DATA, 'ah_share_data_collection_v7_report.pdf'),
+               os.path.join(DATA, 'spring_festival_strategy_v7_report.pdf')]
+    out = {}
+    for p in targets:
+        if not os.path.exists(p):
+            out[os.path.basename(p)] = None
+            continue
+        st = os.stat(p)
+        with open(p, 'rb') as fh:
+            out[os.path.basename(p)] = [round(st.st_mtime, 3), st.st_size,
+                                        hashlib.sha1(fh.read()).hexdigest()]
+    return out
+
+
+def capture_tick(tier='ramp', now=None, led_path=None, frames_path=None,
+                 force_cadence=False):
+    """一帧的全部动作：预算判定 → 两次调用 → 合并 → 报时自证 → 带锚现价 → 落帧落账。
+
+    led_path/frames_path 只为验证器指向 tempfile 而存在（判据 6 的自噬：验证器每次跑
+    都给两台主机各记 1 次调用，写进真台账会在灰度期把自己拦死）。生产调用一律不传。
+    force_cadence 是 --once 的唯一特权：只越过 cadence 下限，不越过 per_site/total 上限、
+    不越过熔断、不越过 stop_reason——那三条是预算与授权信号，手动运行没有理由绕过它们。
+    started_ts 这里恒为 0（=不判进程存活上限）：process_cap 是循环的护栏，一次性的
+    --once 没有"进程活了多久"这回事，真要用上限由台账里的 calls/total 拦。
+    """
+    caps, now = CAPS[tier], (now or dt.datetime.now())
+    date8 = now.strftime('%Y%m%d')
+    symbols = build_symbols()
+    led = load_ledger(date8, caps, led_path)
+    plan = tick_plan(led, caps, now.timestamp(), 0.0)
+    forced = bool(force_cadence and plan['reason'] == 'cadence_floor')
+    if not plan['allow'] and not forced:
+        return {'status': 'blocked', 'reason': plan['reason'], 'seq': led['ticks'],
+                'src_checked': plan['reason']}
+    got = grab_frame(symbols)
+    for site, tag in (('tencent', TX_TAG), ('sina', SINA_TAG)):
+        if not any(e.get('tag') == tag for e in DC.API_LOG):
+            continue
+        if record_site_result(led, site,
+                              not any(f['site'] == site for f in got['failures'])) == 'fuse':
+            apply_retirement(led, site)
+    if any(f['failure'] == 'compliance_block' for f in got['failures']):
+        led['stop_reason'] = 'compliance_block'
+    merged = merge_symbols(got['tx'], got['quotes'], got['fx'], symbols['expect'])
+    # "请求了、两条通道却都没回这支"是 merge_symbols 看不见的出口：它只拿到回来的两个字典，
+    # 没回来的代码既不在 symbols 也不在 unfilled_codes。不补这一刀，第 0 步的
+    # `unfilled_codes == []` 就证不了 ETF 交易所位被通道接受（前置修正 H 那条）——一支被静默
+    # 丢弃的标的会让它照样绿。请求清单在这里现成可得，所以补在这一层，不动 merge_symbols 的签名。
+    for rc in {c for _, c in symbols['tx']} | {c for _, c in symbols['sina']}:
+        if rc not in merged['symbols'] and rc not in merged['unfilled_codes']:
+            merged['unfilled_codes'].append(rc)
+    merged['unfilled_codes'].sort()
+    tx_stamps = [t['quote_stamp'] for t in got['tx'].values() if t.get('quote_stamp')]
+    sina_stamps = [q['quote_stamp'] for q in got['quotes'].values() if q.get('quote_stamp')]
+    dec = decide_session(min(tx_stamps) if tx_stamps else None,
+                         min(sina_stamps) if sina_stamps else None,
+                         date8, now.strftime('%H:%M'), led, weekend=now.weekday() >= 5)
+    status = dec['status']
+    if got['failures'] and status == 'ok':
+        status = 'degraded'
+    if dec['disagreement']:
+        led['stamp_disagreement'] = led.get('stamp_disagreement', 0) + 1
+    if status in SKIPPED_STATUSES:
+        led['skipped_ticks'] = led.get('skipped_ticks', 0) + 1
+    with open(DEEP_OUT, encoding='utf-8') as _fd, open(METRICS_OUT, encoding='utf-8') as _fm:
+        bands = derive_bands(json.load(_fd), json.load(_fm))   # 两只句柄先关掉再落帧：
+        # 同一次 tick 随后要 os.replace 台账，Windows 上不关句柄会让那次 replace 抛 PermissionError
+    for key, b in bands['bands'].items():
+        b['price'] = (merged['symbols'].get(key.split('#')[0]) or {}).get('last')
+    led['skipped_ticks'] = (led.get('skipped_ticks', 0)
+                            + missing_frames(led, caps, now.timestamp()))
+    led['session_date'] = dec['session_date'] or led.get('session_date')
+    led['cadence_s'] = caps['cadence_s']
+    record_tick(led, now.timestamp())
+    row = {'ts_local': now.strftime('%Y-%m-%d %H:%M:%S'), 'date8': date8,
+           'session_date': dec['session_date'], 'src_checked': dec['reason'],
+           'seq': led['ticks'], 'fx_hkd_cny': merged['fx_hkd_cny'],
+           'symbols': merged['symbols'],
+           'calls': sum(led['calls_by_site'].values()),
+           'ok': sum(led['ok_by_site'].values()),
+           'failures': got['failures'], 'status': status,
+           'stamp_disagreement': led['stamp_disagreement'],
+           'band_anchors': band_row_view(bands['bands']),
+           'band_notes': bands['notes'], 'band_window': bands['window'],
+           'unfilled_codes': merged['unfilled_codes'],
+           'unfilled_fields': merged['unfilled_fields'],
+           'stamp_raw': got['stamp_raw'], 'cadence_s': caps['cadence_s'],
+           'cadence_forced': forced}
+    append_frame(row, frames_path)
+    write_ledger(led, led_path)
+    return row
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    tier = 'full' if '--tier-full' in argv else 'ramp'
+    if '--once' in argv:
+        row = capture_tick(tier=tier, force_cadence=True)
+        if row['status'] == 'blocked':
+            print('[拦下] %s —— 上限/熔断/停摆优先于 --once，这是正确结果，不去绕它'
+                  % row['reason'])
+            return 0
+        print(json.dumps(row, ensure_ascii=False)[:ROW_PRINT_CHARS])
+        print('[原始报时]', json.dumps(row['stamp_raw'], ensure_ascii=False))
+        for key, b in row['band_anchors'].items():
+            print(format_band(key, b, BAND_POLICY))
+        for key, ns in (row['band_notes'] or {}).items():
+            print('[带注]', key, '；'.join(ns))
+        print('[窗口]', json.dumps(row['band_window'], ensure_ascii=False))
+        print('[未采到]', row['unfilled_codes'], '[无OHLC证据]', row['unfilled_fields'])
+        print('[不采]', build_symbols()['not_collected'])
+        return 0
+    return run_loop(tier)
