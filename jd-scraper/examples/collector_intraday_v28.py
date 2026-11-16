@@ -176,11 +176,13 @@ def load_ledger(date8, caps, path=None):
     """
     p = path or LEDGER_PATH
     led = {}
+    unreadable = False
     if os.path.exists(p):
         try:
             with open(p, encoding='utf-8') as fh:      # 句柄必须在这里关掉：常驻进程随后要 os.replace 同一路径，
                 led = json.load(fh)                     # Windows 上目标文件被自己开着会让 replace 抛 PermissionError
-        except (ValueError, OSError):
+        except (ValueError, OSError):                   # 半截 JSON 与被别的进程占着读不动，都落到这里
+            unreadable = True                           # 台账是当日预算的唯一权威：读不出来就不许当成新的一天归零
             led = {}
     if led.get('date') != date8:
         led = {'date': date8}
@@ -199,6 +201,8 @@ def load_ledger(date8, caps, path=None):
     led.setdefault('retired_site', None)
     led.setdefault('non_trading', False)
     led.setdefault('started_at', None)
+    if unreadable:                                  # 读不出预算＝预算未知，不是预算为零：tick_plan 见非空 stop_reason 即不放行
+        led['stop_reason'] = 'ledger_unreadable'
     return led
 
 
@@ -256,6 +260,6 @@ def merge_symbols(tx, sina, fx, expect):
             if not s.get('close'):
                 unfilled_codes.append(code)
                 del symbols[code]
-    return {'symbols': symbols, 'unfilled_codes': sorted(unfilled_codes),
+    return {'symbols': symbols, 'unfilled_codes': sorted(set(unfilled_codes)),   # 两站同时回 0 会各登记一次：这是名单不是计数
             'unfilled_fields': sorted(unfilled_fields),
             'fx_hkd_cny': (fx or {}).get('bid')}

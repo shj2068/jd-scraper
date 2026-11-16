@@ -157,13 +157,32 @@ _TMP = tempfile.mkdtemp(prefix='v28iso')
 # 真正的 cadence 判据在 Task 6。
 _led = CI.load_ledger('19991231', {'cadence_s': 3600})
 _led['calls_by_site']['tencent'] = 3
-CI.write_ledger(_led, path=os.path.join(_TMP, 'led.json'))
-V['ledger_atomic_roundtrip'] = (
-    json.load(open(os.path.join(_TMP, 'led.json'), encoding='utf-8'))['calls_by_site']
-    ['tencent'] == 3)
+_LED_P = os.path.join(_TMP, 'led.json')
+CI.write_ledger(_led, path=_LED_P)
+with open(_LED_P, encoding='utf-8') as fh:         # 句柄必须关掉：下面还要 os.replace 同一路径（Ruling 13 的理由）
+    _before = fh.read()
+try:
+    CI.write_ledger(dict(_led, bad=object()), path=_LED_P)     # json.dump 写到一半抛 TypeError
+    _blew_up = False
+except TypeError:
+    _blew_up = True                               # 失败要响亮：不许把半截台账当成写成功继续跑
+with open(_LED_P, encoding='utf-8') as fh:
+    _after = fh.read()
+V['ledger_atomic_roundtrip'] = (                  # 原子性只能靠"写到一半崩"来证：直写目标文件的实现会被截断
+    _blew_up and _after == _before
+    and json.loads(_after)['calls_by_site']['tencent'] == 3)
+_V28_BAD_LED = os.path.join(_TMP, 'bad_led.json')
+with open(_V28_BAD_LED, 'w', encoding='utf-8') as fh:           # 半截 JSON＝写坏/被截断的台账
+    fh.write('{"date": "19991231", "ticks": 40, "calls_by_site": {"tencent": 8},')
+V['unreadable_ledger_is_not_a_fresh_ledger'] = (  # 台账是当日预算的唯一权威：读不出来就不能归零重打 8/16
+    CI.load_ledger('19991231', {'cadence_s': 3600}, path=_V28_BAD_LED)['stop_reason']
+    == 'ledger_unreadable'
+    and CI.load_ledger('19991231', {'cadence_s': 3600},
+                       path=os.path.join(_TMP, 'nope.json'))['stop_reason'] is None)
 V['ledger_path_is_not_the_daily_density_ledger'] = (
     CI.LEDGER_PATH != getattr(CI.v27, 'LEDGER_PATH')
-    and not os.path.exists(CI.v27.LEDGER_PATH + '.tmp'))
+    and not os.path.exists(CI.v27.LEDGER_PATH + '.tmp')
+    and not os.path.exists(CI.LEDGER_PATH + '.tmp'))    # 验证器自己的 .tmp 只该出现在 tempfile 目录里
 _CODE8 = '\n'.join(l for l in open(os.path.join(os.path.dirname(CI.__file__),
                              'collector_intraday_v28.py'), encoding='utf-8')
                   if not l.lstrip().startswith('#'))   # 整文件扫会把 Task 1 那句"绝不复用 save_ledger()"的注释也算成复用
@@ -183,7 +202,10 @@ _txp = {'sh601088': {'name': 'x', 'last': 39.0, 'pct': 1.0, 'amount_yi': 4.8,
                      'quote_stamp': None, 'quote_raw': ''}}
 _snp = {'sh601088': {'name': 'x', 'close': 39.0, 'open': 38.9, 'high': 39.2,
                       'low': 38.7, 'volume': 123456.0, 'amount_yi': 4.8,
-                      'quote_stamp': '20261116', 'quote_raw': '2026-11-16'}}
+                      'quote_stamp': '20261116', 'quote_raw': '2026-11-16'},
+        'sh510300': {'name': 'z', 'close': 0.0, 'open': 0.0, 'high': 0.0,       # 停牌：两站同时回 0
+                     'low': 0.0, 'volume': 0.0, 'amount_yi': None,
+                     'quote_stamp': None, 'quote_raw': ''}}
 _exp = {'tx': 3, 'sina': 2, 'ohlc_missing_codes': ['hk01088']}
 _mg = CI.merge_symbols(_txp, _snp, {'bid': 0.8503}, _exp)
 V['merged_row_keeps_both_sources'] = (
