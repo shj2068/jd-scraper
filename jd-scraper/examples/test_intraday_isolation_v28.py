@@ -310,6 +310,73 @@ V['frame_slots_lost_while_dead_are_counted_once'] = (
     and CI.missing_frames(_L6C, _C, 3600 * 1.005) == 0
     and CI.missing_frames(dict(_f, started_at=None), _C, 3600 * 5) == 0)
 
+# ============ 判据 11/12：带锚必须是派生值 ============
+_SRC = open(os.path.join(os.path.dirname(CI.__file__),
+                         'collector_intraday_v28.py'), encoding='utf-8').read()
+_BLOCK = re.compile(r'^\s*(BAND_POLICY|CAPS)\s*=\s*\{.*?^\}', re.S | re.M)
+_NO_CONST = re.compile(r'^[A-Z][A-Z0-9_]*\s*=')
+_STR = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"'
+                  r"|'(?:[^'\\\n]|\\.)*'")
+_FMT_SPEC = re.compile(r'\d+[f%]')      # 格式说明符里的 .2f / .1% 不算"写死的数字"
+
+
+def _typed_price_literals(src):
+    body = _BLOCK.sub('', src)
+    # 先摘掉字符串字面量与 docstring：判据 11 禁的是"把价格写成数字参与比较/打印"，
+    # 而 'hk01088'、'%.4f' 这类串里的数字不是价格字面量（真被写死成价格的东西，
+    # 由 window_is_read_verbatim_not_typed 在原始源码上做子串黑名单兜住）。
+    body = _STR.sub('""', body)
+    bad = []
+    for line in body.split('\n'):
+        if _NO_CONST.match(line) or line.strip().startswith('#'):
+            continue
+        for tok in re.findall(r'(?<![\w.])(\d+(?:\.\d+)?(?:e-?\d+)?)(?![\w.])', line):
+            try:
+                val = float(tok)
+            except ValueError:
+                continue
+            if val >= 50 and tok not in ('100', '1e8', '1e4'):
+                bad.append((tok, line.strip()[:70]))
+    return bad
+
+
+V['trigger_bands_derived_not_typed'] = (_typed_price_literals(_SRC) == [])
+V['window_is_read_verbatim_not_typed'] = (
+    all(tok not in _SRC for tok in ('243', '247', '1.247', '42.0', '42.88',
+                                    '377.6', '550', '448.0')))
+_D = json.load(open(CI.DEEP_OUT, encoding='utf-8'))
+_M = json.load(open(CI.METRICS_OUT, encoding='utf-8'))
+_B = CI.derive_bands(_D, _M)
+V['bands_are_keyed_by_named_group'] = (
+    set(_B['bands']) == {'hk01088#年带', 'hk00700#PE档', 'hk00700#右侧带', 'hk00700#失效位',
+                         'sz300308#σ门', 'sz300308#成本门', 'sz300308#资金门',
+                         'sz300308#失效位'})
+V['band_window_equals_runtime_window'] = (
+    _B['window'] == _D['year_price_history']['window'])
+V['shenhua_six_anchors_are_derived'] = (
+    set(_B['bands']['hk01088#年带']['anchors']) >=
+    {'ma20', 'ma120', 'p50', 'parity_40', 'dy_target'})
+V['ma250_presence_follows_measured_n'] = (
+    ('ma250' in _B['bands']['hk01088#年带']['anchors'])
+    == (len(_D['year_price_history']['series']['中国神华H(01088.HK)']['daily']) >= CI.MA_LONG))
+_COORD_GROUPS = {'hk00700#失效位', 'sz300308#σ门', 'sz300308#成本门', 'sz300308#资金门',
+                 'sz300308#失效位'}
+V['bands_and_coords_follow_their_own_rule'] = (
+    all(_B['bands'][k]['spread'] is None and _B['bands'][k]['converged'] is None
+        for k in _COORD_GROUPS)
+    and all(b['converged'] == (b['spread'] <= CI.BAND_POLICY['CONVERGE_MAX_SPREAD'])
+            for k, b in _B['bands'].items()
+            if k not in _COORD_GROUPS and b['spread'] is not None))
+V['no_signal_keys_in_bands'] = (            # 判据 8 对 band_anchors 不豁免
+    not (CI._keys_of(_B['bands']) & {'signal', 'weight', 'score', 'adj',
+                                     'ratchet', 'sigma_target'}))
+V['template_has_no_digits'] = (
+    not re.search(r'\d', _FMT_SPEC.sub('', CI.TPL_BAND_IN + CI.TPL_BAND_OUT + CI.TPL_COORDS)))
+V['format_band_survives_a_missing_price'] = (
+    '缺失' in CI.format_band('hk01088#年带', {'price': None, 'lo': 1.0, 'hi': 1.01,
+                                            'anchors': {'a': 1.0, 'b': 1.01},
+                                            'spread': 0.01, 'converged': True, 'notes': []}))
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'

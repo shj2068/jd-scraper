@@ -383,3 +383,232 @@ def apply_retirement(ledger, site):
         ledger['retired_site'] = site
         ledger['stop_reason'] = None            # 停摆从"当日"升级为"该站下线"，另一站继续
     return ledger
+
+
+# 政策旋钮（可以字面量，逐个注来源）；带锚是价格，必须派生。spec §11.5
+BAND_POLICY = {
+    'CONVERGE_MAX_SPREAD': 0.03,      # §11.0，人为选定，非采集值
+    'PREMIUM_TIER': 40.0,             # A/H 溢价档，单位 %；实际溢价另从 ah_premium 读并同屏打印
+    'HK_TAX': 0.20,                   # 港股通个人红利税，政策值，不在数据里
+    'DY_AFTER_TAX_TARGET': 4.5,       # 税后息率目标，单位 %，人为选定
+    'PE_TIER': [12, 13, 14],          # 腾讯估值档，人为选定
+    'FLOW_GATE_YI': 50.0,             # 旭创板块资金门，单位亿；人为选定且非实时
+}
+MA_SHORT = 20
+MA_MID = 120
+MA_LONG = 250                  # 样本不足即 None，绝不用全窗均值顶替（v2.10 修过的同一族缺陷）
+P50 = 0.50
+RIGHT_BAND_DAYS = 5
+INVALID_LOOKBACK = 60
+ROW_PRINT_CHARS = 2000
+MAX_SLEEP_S = 60               # run_loop 分段睡：单段不超过 1 分钟，重启后由 ledger 接手
+SHENHUA_A = '中国神华(601088)'
+SHENHUA_H = '中国神华H(01088.HK)'
+SHENHUA_A_XQ = '中国神华(SH601088)'
+SHENHUA_PREMIUM_KEY = '中国神华'
+SHENHUA_H_CODE = '01088'
+SHENHUA_H_TX_CODE = 'hk01088'
+TENCENT_H = '腾讯控股(00700.HK)'
+TENCENT_XQ = '腾讯控股(00700)'
+TENCENT_TX_CODE = 'hk00700'
+INNOTECH = '中际旭创(300308)'
+INNOTECH_CODE = 'sz300308'
+FLOW_GATE_NAME = '通信设备'
+TX_FLOW_NAME = '腾讯控股'
+TPL_BAND_IN = '[带内] {key} 现价 {price} ∈ {lo:.2f}~{hi:.2f}（{anchor_note}，极差 {spread:.1%}）'
+TPL_BAND_OUT = '[锚不收敛] {key} 极差 {spread:.1%} > {max_spread:.1%}，全部锚：{anchor_note} —— 不合成假带'
+TPL_COORDS = '[坐标] {key} {anchor_note}（此构造不成带：门与失效位只报坐标，不装成一把带）'
+BAND_ROW_KEYS = ('price', 'lo', 'hi', 'anchors', 'spread', 'converged')
+
+
+def mean(vals, k):
+    return sum(vals[-k:]) / float(k) if vals and len(vals) >= k else None
+
+
+def quantile(vals, p):
+    """线性插值分位（与上一轮触发位同口径；公式抄进这里，就是为了那份临时脚本删掉后尺子还在）。"""
+    if not vals:
+        return None
+    sv = sorted(vals)
+    if len(sv) == 1:
+        return sv[0]
+    idx = p * (len(sv) - 1)
+    lo_i = int(idx)
+    hi_i = min(lo_i + 1, len(sv) - 1)
+    return sv[lo_i] + (sv[hi_i] - sv[lo_i]) * (idx - lo_i)
+
+
+def stdev(vals):
+    if len(vals) < 2:
+        return None
+    mu = sum(vals) / len(vals)
+    return (sum((v - mu) ** 2 for v in vals) / (len(vals) - 1)) ** 0.5
+
+
+def _series(deep, name):
+    return ((deep.get('year_price_history') or {}).get('series') or {}).get(name) or {}
+
+
+def _closes(deep, name):
+    return [r['close'] for r in (_series(deep, name).get('daily') or []) if r.get('close')]
+
+
+def _lows(deep, name):
+    return [r['low'] for r in (_series(deep, name).get('daily') or []) if r.get('low')]
+
+
+def _rets(closes):
+    return [(closes[i] / closes[i - 1] - 1) * 100 for i in range(1, len(closes))
+            if closes[i - 1]]
+
+
+def _vol_ratio(closes):
+    r = _rets(closes)
+    s_all, s_near = stdev(r), stdev(r[-MA_SHORT:])
+    if not s_all or not s_near:
+        return None
+    return s_near / s_all
+
+
+def _keys_of(obj, acc=None):
+    acc = set() if acc is None else acc
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            acc.add(str(k))
+            _keys_of(v, acc)
+    elif isinstance(obj, list):
+        for v in obj:
+            _keys_of(v, acc)
+    return acc
+
+
+def _num(anchors):
+    return {k: v for k, v in anchors.items() if isinstance(v, (int, float)) and v > 0}
+
+
+def _band(anchors, notes):
+    """§11.0 的通用构造规则：极差 ≤ 收敛阈值才是一把带；否则只列锚，不合成假带。"""
+    vals = _num(anchors)
+    if len(vals) < 2:
+        return _coords(anchors, notes + ['可用锚不足两条：按坐标处理'])
+    z_lo, z_hi = min(vals.values()), max(vals.values())
+    spread = z_hi / z_lo - 1
+    return {'price': None, 'lo': z_lo, 'hi': z_hi, 'anchors': anchors, 'spread': spread,
+            'converged': spread <= BAND_POLICY['CONVERGE_MAX_SPREAD'], 'notes': notes}
+
+
+def _coords(anchors, notes):
+    """门 / 失效位 / 单锚：spread 与 converged 恒为 None——它不是一把带，不做收敛判定。"""
+    return {'price': None, 'lo': None, 'hi': None, 'anchors': anchors,
+            'spread': None, 'converged': None, 'notes': notes}
+
+
+def derive_bands(deep, metrics):
+    """启动时从日更产物现算带锚：每个锚都带派生名，窗 begin/end 逐字取自运行时 window。
+
+    绝不写死根数（11-16 那跑已把窗滚动过），绝不把全窗均值当 MA250 顶替，
+    绝不用 A 端 EPS 除 H 端 HKD 价冒充"H 的 PE"（估值源没有 01088 条目）。
+    """
+    window = (deep.get('year_price_history') or {}).get('window') or {}
+    bands = {}
+    prem = (metrics.get('ah_premium') or {}).get(SHENHUA_PREMIUM_KEY) or {}
+    a_closes, h_closes = _closes(deep, SHENHUA_A), _closes(deep, SHENHUA_H)
+    xq = (deep.get('valuation_xueqiu') or {}).get(SHENHUA_A_XQ) or {}
+    if prem.get('h_hkd') and a_closes and h_closes:
+        fx = prem['h_in_cny'] / prem['h_hkd']
+        dv, dy_a = a_closes[-1], xq.get('dividend_yield')
+        notes = ['FX=ah_premium.%s.h_in_cny/h_hkd=%.4f（采集值相除）' % (SHENHUA_PREMIUM_KEY, fx),
+                 '实际A/H溢价=%s%%，政策档=%s%%（后者是旋钮）'
+                 % (prem.get('premium_pct'), BAND_POLICY['PREMIUM_TIER']),
+                 'dv=A收盘×A息率，H端估值缺项时只报算术比']
+        if not any(SHENHUA_H_CODE in k for k in (deep.get('valuation_xueqiu') or {})):
+            notes.append('valuation_xueqiu 无 %s 条目：H 端 PE 不可由 A 端 EPS 推得，'
+                         'H-in-CNY 只是算术结果' % SHENHUA_H_CODE)
+        anchors = {'ma20': mean(h_closes, MA_SHORT), 'ma120': mean(h_closes, MA_MID),
+                   'p50': quantile(h_closes, P50),
+                   'parity_40': dv / (1 + BAND_POLICY['PREMIUM_TIER'] / 100) / fx,
+                   'dy_target': ((dv * dy_a / 100 * (1 - BAND_POLICY['HK_TAX']) / fx)
+                                 / (BAND_POLICY['DY_AFTER_TAX_TARGET'] / 100)) if dy_a else None}
+        if len(h_closes) >= MA_LONG:
+            anchors['ma250'] = mean(h_closes, MA_LONG)
+            notes.append('MA250 存在（样本 N=%d≥%d）' % (len(h_closes), MA_LONG))
+        else:
+            notes.append('MA250 不存在（样本 N=%d<%d），不以全窗均值顶替'
+                         % (len(h_closes), MA_LONG))
+        bands['%s#年带' % SHENHUA_H_TX_CODE] = _band(anchors, notes)
+    tx_xq = (deep.get('valuation_xueqiu') or {}).get(TENCENT_XQ) or {}
+    t_closes = _closes(deep, TENCENT_H)
+    if tx_xq.get('price') and tx_xq.get('pe_ttm') and t_closes:
+        eps = tx_xq['price'] / tx_xq['pe_ttm']                       # 同源同快照
+        tiers = {'pe_%s' % p: eps * p for p in BAND_POLICY['PE_TIER']}
+        tiers['eps'] = eps
+        flow = next((e for e in (metrics.get('flow_history') or [])
+                     if TX_FLOW_NAME in str(e.get('name'))), None)
+        ma20, s20 = mean(t_closes, MA_SHORT), stdev(_rets(t_closes)[-MA_SHORT:])
+        bands['%s#PE档' % TENCENT_TX_CODE] = _band(tiers, [
+            'eps=%s 快照 price/pe_ttm（同源同快照）' % TENCENT_XQ,
+            'PE 档 %s 属政策旋钮，非采集值' % (BAND_POLICY['PE_TIER'],),
+            '阶梯 L1 以盘中现价为下沿、pe13 为上沿：那是实时比较，不落锚'])
+        bands['%s#右侧带' % TENCENT_TX_CODE] = _band(
+            {'ma20': ma20,
+             'ma20_up_sigma': ((ma20 * (1 + (s20 / 100) * RIGHT_BAND_DAYS ** 0.5))
+                               if ma20 and s20 is not None else None)},
+            ['σ20=%s%%（日），√%d 日折算' % (s20, RIGHT_BAND_DAYS)])
+        bands['%s#失效位' % TENCENT_TX_CODE] = _coords(
+            {'invalid_pe_low': eps * min(BAND_POLICY['PE_TIER'])},
+            ['失效位=eps×最低 PE 档（算术结果，非采集值）']
+            + (['资金证据 %s window=%s 非实时' % (flow.get('name'), flow.get('window'))]
+               if flow else ['无腾讯 flow_history 条目：该项不可得，不用别的数顶替']))
+    a_c = _closes(deep, INNOTECH)
+    pc = (deep.get('prime_cost_key_a') or {}).get(INNOTECH) or {}
+    vol = (metrics.get('year_structure_v27') or {}).get('vol_regime') or {}
+    g_flow = next((e for e in (metrics.get('flow_history') or [])
+                   if str(e.get('name', '')).startswith(FLOW_GATE_NAME)), None)
+    lo60 = _lows(deep, INNOTECH)
+    bands['%s#σ门' % INNOTECH_CODE] = _coords(
+        {'sigma_20d_over_year_self': _vol_ratio(a_c),
+         'sigma_20d_over_year_market': vol.get('sigma_20d_over_year_sigma')},
+        ['G1 判据：self ≤ market（市场态那个数由日更刷新，不在这里钉死）'])
+    bands['%s#成本门' % INNOTECH_CODE] = _coords(
+        {'cost_20d': pc.get('cost_20d'), 'close_last_closed': a_c[-1] if a_c else None},
+        ['G2 判据：收盘 ≥ prime_cost_key_a.cost_20d'])
+    bands['%s#资金门' % INNOTECH_CODE] = _coords(
+        {'flow_last5_yi': (g_flow or {}).get('last5_yi')},
+        (['G3 判据：last5_yi ≥ 政策档 %s 亿；陈旧证据 flow window=%s，打印必须附此日期与"非实时"'
+          % (BAND_POLICY['FLOW_GATE_YI'], (g_flow or {}).get('window'))]
+         if g_flow else
+         ['flow_history 无 %s 条目：G3 不可判，不猜数' % FLOW_GATE_NAME]))
+    bands['%s#失效位' % INNOTECH_CODE] = _coords(
+        {'invalid_60d_low': (min(lo60[-INVALID_LOOKBACK:]) if lo60 else None),
+         'close_last_closed': a_c[-1] if a_c else None},
+        ['失效位=窗内 %d 日低（纯派生，无第二候选）' % INVALID_LOOKBACK])
+    return {'window': window, 'bands': bands,
+            'notes': dict((k, b['notes']) for k, b in bands.items())}
+
+
+def band_row_view(bands):
+    """§11.4：进 .jsonl 的每个条目只允许那五类键。notes 走 row['band_notes']，不混进坐标对象。"""
+    return dict((k, dict((key, b[key]) for key in BAND_ROW_KEYS)) for k, b in bands.items())
+
+
+def fmt_price(px):
+    """带内行的现价：None 不是 0。把 None 交给 %.2f 会抛 TypeError，而打印发生在
+    append_frame 之后——帧已经落盘、进程却死在这一行，循环就此断到今天收盘。"""
+    return '缺失' if px is None else '%.2f' % px
+
+
+def format_band(key, b, band_policy=None):
+    """模板里没有任何具体数字：极差与锚值全部来自派生结果。不打印该买/该卖/目标价。"""
+    band_policy = band_policy or BAND_POLICY
+    anchors = _num(b['anchors'])
+    if not anchors:
+        return '[无锚] %s：%s' % (key, b['notes'][-1] if b['notes'] else '派生输入缺失')
+    note = ' '.join('%s=%.4f' % kv for kv in sorted(anchors.items()))
+    if b['spread'] is None:
+        return TPL_COORDS.format(key=key, anchor_note=note)
+    if not b['converged']:
+        return TPL_BAND_OUT.format(key=key, spread=b['spread'],
+                                   max_spread=band_policy['CONVERGE_MAX_SPREAD'],
+                                   anchor_note=note)
+    return TPL_BAND_IN.format(key=key, price=fmt_price(b['price']), lo=b['lo'], hi=b['hi'],
+                              spread=b['spread'], anchor_note=note)
