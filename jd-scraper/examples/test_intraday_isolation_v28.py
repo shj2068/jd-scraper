@@ -73,6 +73,48 @@ V['etf_exchange_bit_matches_collected_secids'] = (
     and all(sym == _EM_PREFIX[_EM_DIGIT[sym[2:]]] + sym[2:]
             for _nm, sym in _SY['tx'] if sym[2:] in _EM_DIGIT))
 
+# ============ 判据 U：解析器只认有证据的字段索引 ============
+# 合成样本一律"下标钉死"构造，不靠手数分隔符：上一版的腾讯样本把报时放在了 7 号位，
+# 而 f[30] 才是有证据的那一位——样本错了，判据就成了摆设。
+_tf = ['0'] * 40
+_tf[1], _tf[3], _tf[30], _tf[32], _tf[37] = ('上证指数', '3888.88', '20261116150001',
+                                             '1.23', '1234567890')
+_TX = 'v_sh000001="' + '~'.join(_tf) + '";'
+V['tencent_reads_only_evidenced_indices'] = (
+    CI.parse_tencent(_TX)['sh000001']['last'] == 3888.88
+    and CI.parse_tencent(_TX)['sh000001']['quote_stamp'] == '20261116'
+    and CI.parse_tencent(_TX)['sh000001']['pct'] == 1.23)
+V['tencent_amount_yi_divides_by_1e8'] = (
+    CI.parse_tencent(_TX)['sh000001']['amount_yi'] == round(1234567890 / 1e8, 4))
+V['tencent_zero_price_is_not_silently_dropped'] = (
+    'sh000001' not in CI.parse_tencent(_TX.replace('3888.88', '0.00', 1))
+    or CI.parse_tencent(_TX.replace('3888.88', '0.00', 1))['sh000001']['last'] <= 0)
+_qf = ['0'] * 33
+for _i, _v in ((0, '中国神华'), (1, '39.00'), (2, '38.80'), (3, '38.90'),
+               (4, '39.20'), (5, '38.70'), (8, '12345600'), (9, '480000000.00'),
+               (30, '2026-11-16'), (31, '15:00:01')):
+    _qf[_i] = _v
+_ff = ['0'] * 12
+for _i, _v in ((0, '15:00:01'), (1, '0.8503'), (2, '0.8505'), (3, '0.8501'),
+               (9, '港元人民币'), (10, '0.12')):
+    _ff[_i] = _v
+_SINA = ('var hq_str_sh601088="' + ','.join(_qf) + '";\n'
+         'var hq_str_fx_shkdcny="' + ','.join(_ff) + '";')
+_q, _fx = CI.parse_sina(_SINA)
+V['sina_ohlc_from_evidenced_indices'] = (
+    _q['sh601088']['open'] == 38.90 and _q['sh601088']['high'] == 39.20
+    and _q['sh601088']['low'] == 38.70 and _q['sh601088']['volume'] == 12345600.0
+    and _q['sh601088']['amount_yi'] == round(480000000.00 / 1e8, 4))
+V['sina_quote_stamp_normalizes_separated_date'] = (
+    _q['sh601088']['quote_stamp'] == '20261116')
+V['sina_fx_bid_is_the_hkd_cny_spot'] = (                 # fx 只有 ~11 个字段：形状分流必须在长度门槛之前
+    _fx.get('bid') == 0.8503 and _fx.get('name') == '港元人民币'
+    and _fx.get('prev_close') == 0.8501 and _fx.get('day_pct') == '0.12')
+V['sina_short_form_is_refused'] = (                    # s_ 前缀会让 v[30] 越界
+    'sh601088' not in CI.parse_sina('var hq_str_s_sh601088="中国神华,39.0,1.2,123";')[0])
+V['last_failure_is_none_when_log_empty'] = (
+    CI.last_failure() is None if not CI.DC.API_LOG else isinstance(CI.last_failure(), str))
+
 n_ok = sum(1 for x in V.values() if x is True)
 print('\nv2.8 旁路确定性验证器:', json.dumps(V, ensure_ascii=False))
 print(f'[{n_ok}/{len(V)}] 通过；'

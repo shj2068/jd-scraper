@@ -68,7 +68,8 @@ def build_symbols():
         tx.append((name, tx_sym))
         if sina_sym:
             sina.append((name, sina_sym))
-    allocations = json.load(open(METRICS_OUT, encoding='utf-8'))['allocations_v27']
+    with open(METRICS_OUT, encoding='utf-8') as _fh:      # 句柄显式关闭：Windows 上不关会拖住只读产物
+        allocations = json.load(_fh)['allocations_v27']
     for sleeve in allocations.values():
         for item in (sleeve.get('items') or []):
             if not isinstance(item, dict) or 'name' not in item:
@@ -87,3 +88,75 @@ def build_symbols():
             'allocations_items': items,
             'expect': {'tx': len(tx), 'sina': len(sina) + 1,
                        'ohlc_missing_codes': ohlc_missing}}
+
+
+def last_failure(tag=None):
+    """fetch() 不返回失败类别（成功给文本、失败给 None），类别只在 API_LOG 条目里。
+
+    带 tag 时按 tag 找自己那一条，不靠位置：`DC.API_LOG` 的尾条前提是"本进程只发过我这
+    两次请求"，这个前提在生产里成立，在验证器里不成立（判据 11 的扫描器、Task 8 的隔离
+    自检都可能往同一个列表里追加条目）。tag 版的判据与位置无关。
+    """
+    entries = [e for e in DC.API_LOG if tag is None or e.get('tag') == tag]
+    return entries[-1].get('failure') if entries else None
+
+
+def _raw_segment(line):
+    m = re.search(r'="([^"]*)"', line)
+    return m.group(1) if m else ''
+
+
+def parse_tencent(raw):
+    """字段索引出处 finance_deep_collector.py:477-486：f[1]名 f[3]现价 f[30]报时 f[32]涨跌 f[37]成交额(元)。
+    本仓库对腾讯只用过这五个索引，所以这里只读这五个——日内高低/开/量属新浪证据面。"""
+    out = {}
+    for line in (raw or '').strip().split(';'):
+        if '="' not in line:
+            continue
+        code = line.split('=')[0].replace('v_', '').strip()
+        f = _raw_segment(line).split('~')
+        if len(f) < 38 or not f[3]:
+            continue
+        try:
+            out[code] = {'name': f[1], 'last': float(f[3]),
+                         'pct': float(f[32]) if f[32] else None,
+                         'amount_yi': round(float(f[37]) / 1e8, 4) if f[37] else None,
+                         'quote_stamp': stamp8(f[30]), 'quote_raw': f[30]}
+        except ValueError:
+            continue
+    return out
+
+
+def parse_sina(raw):
+    """行情索引出处 finance_deep_collector_v25.py:113-132（必须全格式，s_ 短格式 v[30] 越界）。
+    fx_ 行是另一种形状、总共约 11 个字段（v[0]时间 v[1]bid v[2]ask v[3]昨收 v[9]名 v[10]日涨跌），
+    所以形状分流必须在行情长度门槛**之前**：顺序写反，整条 FX 通道会被 `len(v) < 32` 静默吃掉，
+    而它是我们唯一有成功证据的 HKDCNY 现汇来源。"""
+    quotes, fx = {}, {}
+    for line in (raw or '').split('\n'):
+        line = line.strip()
+        if 'hq_str_' not in line or '="' not in line:
+            continue
+        key = line.split('hq_str_')[1].split('=')[0]
+        v = [x.strip('"') for x in line.split('="')[1].split(',')]
+        try:
+            if key.startswith('fx_'):
+                if len(v) < 11:
+                    continue
+                fx = {'pair': key, 'bid': float(v[1]), 'ask': float(v[2]),
+                      'prev_close': float(v[3]), 'name': v[9],
+                      'day_pct': v[10], 'stamp_raw': v[0]}   # 单一 FX 通道：fx 就是那条记录，'pair' 自带身份
+                continue
+            if len(v) < 32:                          # 短格式/截断：宁可整条不采
+                continue
+            quotes[key] = {'name': v[0], 'close': float(v[1]) if v[1] else 0.0,
+                           'prev_close': float(v[2]) if v[2] else None,
+                           'open': float(v[3]) if v[3] else None,
+                           'high': float(v[4]) if v[4] else None,
+                           'low': float(v[5]) if v[5] else None,
+                           'volume': float(v[8]) if v[8] else None,
+                           'amount_yi': round(float(v[9]) / 1e8, 4) if v[9] else None,
+                           'quote_stamp': stamp8(v[30]), 'quote_raw': v[30]}
+        except (ValueError, IndexError):             # 单行解析炸了不拖垮整帧
+            continue
+    return quotes, fx
