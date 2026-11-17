@@ -168,6 +168,24 @@ def parse_sina(raw):
     return quotes, fx
 
 
+def roll_ledger(prev, date8):
+    """换日重建台账（spec §7.1，终审 I-1）：当日字段归零，但熔断链与退役名单跨日。
+
+    连续性判据落在这一句：fuse_last_date_by_site[site] 等于台账旧 date 才结转——上一被尝试日
+    就是熔断日；否则中间穿插过被尝试且未熔断的日子，链清零重数。空档日（周末/关机）不写台账，
+    旧 date 停在上一尝试日上，所以链不断——保守方向是下线。retired_sites 永久保留，
+    仅人工改台账可复活；stop_reason 是当日字段，不结转。
+    """
+    rolled = {'date': date8}
+    last_fuse = dict(prev.get('fuse_last_date_by_site') or {})
+    prev_date = prev.get('date')
+    rolled['fuse_days_by_site'] = {s: n for s, n in (prev.get('fuse_days_by_site') or {}).items()
+                                   if prev_date and last_fuse.get(s) == prev_date}
+    rolled['fuse_last_date_by_site'] = last_fuse
+    rolled['retired_sites'] = list(prev.get('retired_sites') or ())
+    return rolled
+
+
 def load_ledger(date8, caps, path=None):
     """当日台账缺失就按 caps 新建，存在就只补缺失字段——重启后 cadence 靠它，不靠内存。
 
@@ -185,7 +203,7 @@ def load_ledger(date8, caps, path=None):
             unreadable = True                           # 台账是当日预算的唯一权威：读不出来就不许当成新的一天归零
             led = {}
     if led.get('date') != date8:
-        led = {'date': date8}
+        led = roll_ledger(led, date8)             # 归零≠整体丢弃：链与退役跨日（§7.1）
     led.setdefault('as_of', None)
     led.setdefault('ticks', 0)
     led.setdefault('skipped_ticks', 0)
@@ -198,7 +216,8 @@ def load_ledger(date8, caps, path=None):
     led.setdefault('session_date', None)
     led.setdefault('cadence_s', caps['cadence_s'])
     led.setdefault('stop_reason', None)
-    led.setdefault('retired_site', None)
+    led.setdefault('retired_sites', [])
+    led.setdefault('fuse_last_date_by_site', {})
     led.setdefault('non_trading', False)
     led.setdefault('started_at', None)
     if unreadable:                                  # 读不出预算＝预算未知，不是预算为零：tick_plan 见非空 stop_reason 即不放行
@@ -307,16 +326,19 @@ CAPS = {'ramp': {'cadence_s': 3600, 'jitter_s': 0, 'per_site': 8, 'total': 16,
         'full': {'cadence_s': 300, 'jitter_s': 15, 'per_site': 80, 'total': 160,
                  'ticks_per_day': 80, 'tier': 'full'}}
 FUSE_STREAK = 3          # 同站连续 3 次 transport/bot_wall → 当日整站停摆
-RETIRE_AFTER_DAYS = 2    # 连续 2 个交易日熔断 → 该站下线
+RETIRE_AFTER_DAYS = 2    # 连续 2 个交易日熔断 → 该站下线（连续性判据见 spec §7.1）
+SITES = ('tencent', 'sina')   # 旁路仅有的两台主机；退役判定与"全下线"派生都从这里来
 PROCESS_CAP_S = 7 * 3600  # 进程存活上限 7 h（09:25 起到 16:25 有余量，卡死也必然退出）
 SKIPPED_STATUSES = ('degraded', 'stamp_unparsable')   # spec §8 + §12 的两行，按帧计数
 
 
 def tick_plan(ledger, caps, now_ts, started_ts):
     """唯一有权回答"这一帧该不该发"的函数：先判停摆与上限，再判 cadence 下限。"""
+    retired = set(ledger.get('retired_sites') or ())
+    if retired >= set(SITES):
+        # 派生自下线名单而非 stop_reason：stop_reason 是当日字段不跨日，隔日新进程靠这条拦（§7.1-4）
+        return {'allow': False, 'wait_s': 0.0, 'reason': 'all_sites_dead'}
     if ledger.get('stop_reason'):
-        if str(ledger['stop_reason']).startswith('fuse') and ledger.get('retired_site'):
-            return {'allow': False, 'wait_s': 0.0, 'reason': 'all_sites_dead'}
         return {'allow': False, 'wait_s': 0.0, 'reason': str(ledger['stop_reason'])}
     if started_ts and now_ts - started_ts >= PROCESS_CAP_S:
         return {'allow': False, 'wait_s': 0.0, 'reason': 'process_cap'}
@@ -325,7 +347,8 @@ def tick_plan(ledger, caps, now_ts, started_ts):
     if total >= caps['total']:
         return {'allow': False, 'wait_s': 0.0, 'reason': 'total_cap'}
     for site, n in calls.items():
-        if n >= caps['per_site'] and ledger.get('retired_site') != site:
+        if n >= caps['per_site'] and site not in retired:
+            # 退役站的当日残量不再拦另一站：它已被排除在 fetch 之外，数字只是历史
             return {'allow': False, 'wait_s': 0.0, 'reason': 'per_site_cap:%s' % site}
     cadence = ledger.get('cadence_s') or caps['cadence_s']
     last = ledger.get('last_tick_ts')
@@ -356,6 +379,7 @@ def record_site_result(ledger, site, ok):
     if streak >= FUSE_STREAK:
         ledger['stop_reason'] = 'fuse:%s' % site
         ledger['fuse_days_by_site'][site] = ledger['fuse_days_by_site'].get(site, 0) + 1
+        ledger['fuse_last_date_by_site'][site] = ledger.get('date')   # 连续性由次日 roll_ledger 判
         return 'fuse'
     return 'failure'
 
@@ -380,8 +404,11 @@ def missing_frames(ledger, caps, now_ts):
 
 def apply_retirement(ledger, site):
     if ledger['fuse_days_by_site'].get(site, 0) >= RETIRE_AFTER_DAYS:
-        ledger['retired_site'] = site
-        ledger['stop_reason'] = None            # 停摆从"当日"升级为"该站下线"，另一站继续
+        if site not in ledger['retired_sites']:
+            ledger['retired_sites'].append(site)
+        ledger['stop_reason'] = ('all_sites_dead'
+                                 if set(ledger['retired_sites']) >= set(SITES)
+                                 else None)     # 单站下线另一站继续；两站下线写终态（§7.1-4）
     return ledger
 
 
@@ -614,21 +641,26 @@ def format_band(key, b, band_policy=None):
                               spread=b['spread'], anchor_note=note)
 
 
-def grab_frame(symbols):
+def grab_frame(symbols, skip=()):
     """一次 tick 恰好两次调用：一腾讯（全量 code 逗号拼），一新浪（全格式，含 fx）。
 
     每个 URL 一支逗号拼到底，不分页、不重试（retries=0）；失败类别按 tag 从 API_LOG 认领。
+    skip 传退役站（§7.1-3）：下线的主机一次调用都不发——是"不呼叫"，不是"呼叫了不计"。
     """
-    tx_url = TX_URL + ','.join(c for _, c in symbols['tx'])
-    sina_url = SINA_URL + ','.join([c for _, c in symbols['sina']] + [symbols['fx']])
-    tx_raw = DC.fetch(tx_url, referer=TX_REF, encoding='gbk', raw=True, retries=0,
-                      tag=TX_TAG, site='tencent', tier='tier0_api', soft=True)
-    sina_raw = DC.fetch(sina_url, referer=SINA_REF, encoding='gbk', raw=True, retries=0,
-                        tag=SINA_TAG, site='sina', tier='tier0_api', soft=True)
-    tx = parse_tencent(tx_raw)
-    quotes, fx = parse_sina(sina_raw)
+    tx_raw = None if 'tencent' in skip else DC.fetch(
+        TX_URL + ','.join(c for _, c in symbols['tx']),
+        referer=TX_REF, encoding='gbk', raw=True, retries=0,
+        tag=TX_TAG, site='tencent', tier='tier0_api', soft=True)
+    sina_raw = None if 'sina' in skip else DC.fetch(
+        SINA_URL + ','.join([c for _, c in symbols['sina']] + [symbols['fx']]),
+        referer=SINA_REF, encoding='gbk', raw=True, retries=0,
+        tag=SINA_TAG, site='sina', tier='tier0_api', soft=True)
+    tx = {} if tx_raw is None else parse_tencent(tx_raw)
+    quotes, fx = ({}, {}) if sina_raw is None else parse_sina(sina_raw)
     failures = []
     for site, tag in (('tencent', TX_TAG), ('sina', SINA_TAG)):
+        if site in skip:          # 退役站本帧没呼叫，API_LOG 里退役前的旧条目不算进本帧 failures
+            continue
         fl = last_failure(tag)
         if fl and fl != 'ok':
             failures.append({'site': site, 'failure': fl})
@@ -681,9 +713,11 @@ def capture_tick(tier='ramp', now=None, led_path=None, frames_path=None,
     if not plan['allow'] and not forced:
         return {'status': 'blocked', 'reason': plan['reason'], 'seq': led['ticks'],
                 'src_checked': plan['reason']}
-    got = grab_frame(symbols)
+    got = grab_frame(symbols, led['retired_sites'])
     try:
         for site, tag in (('tencent', TX_TAG), ('sina', SINA_TAG)):
+            if site in led['retired_sites']:    # 呼叫记录不回填退役站：进程内 API_LOG 有退役前的旧 tag
+                continue
             if not any(e.get('tag') == tag for e in DC.API_LOG):
                 continue
             if record_site_result(led, site,

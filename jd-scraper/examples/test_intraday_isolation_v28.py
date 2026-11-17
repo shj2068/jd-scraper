@@ -268,7 +268,8 @@ V['caps_are_the_spec_numbers'] = (
     and CI.RETIRE_AFTER_DAYS == 2 and CI.PROCESS_CAP_S == 7 * 3600)
 _L6 = {'ticks': 1, 'last_tick_ts': 1000.0, 'cadence_s': 3600, 'calls_by_site': {},
        'ok_by_site': {}, 'consecutive_fuse_by_site': {}, 'fuse_days_by_site': {},
-       'stamp_disagreement': 0, 'stop_reason': None, 'retired_site': None}
+       'fuse_last_date_by_site': {},
+       'stamp_disagreement': 0, 'stop_reason': None, 'retired_sites': []}
 V['cadence_floor_blocks_early_tick'] = (
     CI.tick_plan(_L6, _C, 1000.0 + 3600 * 0.79, 0.0)['allow'] is False)
 V['cadence_floor_allows_after_it'] = (
@@ -284,7 +285,8 @@ V['process_cap_exits'] = (
     ['reason'] == 'process_cap')
 _f = {'ticks': 0, 'last_tick_ts': None, 'cadence_s': 3600, 'calls_by_site': {},
       'ok_by_site': {}, 'consecutive_fuse_by_site': {}, 'fuse_days_by_site': {},
-      'stamp_disagreement': 0, 'stop_reason': None, 'retired_site': None}
+      'fuse_last_date_by_site': {'tencent': None, 'sina': None},   # record_site_result 会写这里，
+      'stamp_disagreement': 0, 'stop_reason': None, 'retired_sites': []}   # date 缺失时记 None 即可
 CI.record_tick(_f, 1.0)
 _seq = [CI.record_site_result(_f, 'tencent', False) for _ in range(3)]
 V['fuse_stops_same_day'] = (
@@ -299,14 +301,95 @@ V['tick_plan_blocks_on_any_stop_reason'] = (
     and CI.tick_plan(dict(_f, stop_reason='ledger_unreadable'), _C, 9e9, 0.0)['reason']
     == 'ledger_unreadable')
 V['two_fuse_days_retire_the_site'] = (
-    CI.apply_retirement(dict(_f, fuse_days_by_site={'tencent': 2}), 'tencent')
-    ['retired_site'] == 'tencent')
-V['both_sites_fused_shuts_the_channel'] = (
-    CI.tick_plan(dict(_f, stop_reason='fuse:tencent',
-                      retired_site='sina'), _C, 9e9, 0.0)['reason'] == 'all_sites_dead')
+    CI.apply_retirement(dict(_f, fuse_days_by_site={'tencent': 2}, retired_sites=[]),
+                        'tencent')['retired_sites'] == ['tencent'])
+V['both_sites_fused_shuts_the_channel'] = (   # I-1 修复后：拦截从 retired_sites 派生，stop_reason 不参与
+    CI.tick_plan(dict(_f, stop_reason=None, retired_sites=['tencent', 'sina']),
+                 _C, 9e9, 0.0)['reason'] == 'all_sites_dead')
+
+# ---- 终审 I-1 修复：退役与熔断链跨日（spec §7.1，用户确认"空档日不断链"）----
+# 修复前 load_ledger 换日整体丢弃，fuse_days 每天从 0 起、RETIRE_AFTER_DAYS=2 不可达。
+_led_fe = {'date': '20261116', 'calls_by_site': {}, 'ok_by_site': {},
+           'consecutive_fuse_by_site': {}, 'fuse_days_by_site': {},
+           'fuse_last_date_by_site': {}, 'stop_reason': None, 'retired_sites': []}
+for _ in range(3):
+    CI.record_site_result(_led_fe, 'tencent', False)
+V['fuse_event_dates_the_streak_for_the_rollover'] = (
+    _led_fe['fuse_days_by_site'] == {'tencent': 1}
+    and _led_fe['fuse_last_date_by_site'] == {'tencent': '20261116'})
+V['roll_keeps_adjacent_streak_and_zeroes_stale'] = (
+    CI.roll_ledger({'date': '20261116',
+                    'fuse_days_by_site': {'tencent': 1, 'sina': 2},
+                    'fuse_last_date_by_site': {'tencent': '20261116', 'sina': '20261113'},
+                    'retired_sites': [], 'calls_by_site': {'sina': 80}, 'ticks': 7},
+                   '20261117') == {
+        'date': '20261117', 'fuse_days_by_site': {'tencent': 1},
+        'fuse_last_date_by_site': {'tencent': '20261116', 'sina': '20261113'},
+        'retired_sites': []}                                   # sina 熔断日之后有干净尝试日→清零
+    and CI.roll_ledger({'date': '20261120',                        # 周五熔断，中间是周末空档
+                        'fuse_days_by_site': {'tencent': 1},
+                        'fuse_last_date_by_site': {'tencent': '20261120'},
+                        'retired_sites': ['tencent']},
+                       '20261123')['fuse_days_by_site'] == {'tencent': 1})   # §7.1-2 不断链
+_T11 = tempfile.mkdtemp(prefix='v28retire')
+
+
+def _v28_led_file(led0, name):
+    p = os.path.join(_T11, name)
+    with open(p, 'w', encoding='utf-8') as fh:
+        json.dump(led0, fh)
+    return p
+
+
+# 昨日台账：tencent 已退役（连续 2 日熔断达成），另一站次日须继续
+_Y1 = {'date': '20261116', 'ticks': 3, 'last_tick_ts': 1.0, 'cadence_s': 3600,
+       'calls_by_site': {'tencent': 8}, 'ok_by_site': {'sina': 3},
+       'consecutive_fuse_by_site': {},
+       'fuse_days_by_site': {'tencent': 2},
+       'fuse_last_date_by_site': {'tencent': '20261116'},
+       'retired_sites': ['tencent'], 'stamp_disagreement': 0,
+       'session_date': '20261116', 'stop_reason': None, 'non_trading': False,
+       'started_at': 0.0, 'as_of': '2026-11-16 15:00:00', 'skipped_ticks': 0}
+_l2 = CI.load_ledger('20261117', _C, path=_v28_led_file(_Y1, 'y1.json'))
+V['single_retired_site_continues_next_day'] = (
+    _l2['retired_sites'] == ['tencent'] and _l2['stop_reason'] is None
+    and _l2['fuse_days_by_site'] == {'tencent': 2} and _l2['ticks'] == 0
+    and CI.tick_plan(_l2, _C, 9e9, 0.0)['allow'] is True)
+_l3 = CI.load_ledger('20261117', _C, path=_v28_led_file(
+    dict(_Y1, retired_sites=['tencent', 'sina']), 'y2.json'))
+V['both_retired_stay_blocked_after_reload'] = (
+    _l3['stop_reason'] is None                                       # stop_reason 没跨日
+    and CI.tick_plan(_l3, _C, 9e9, 0.0)['reason'] == 'all_sites_dead')   # 仍拦：派生自 retired_sites
+V['second_retirement_writes_all_sites_dead_terminal'] = (
+    CI.apply_retirement(dict(_Y1, retired_sites=['tencent'],
+                             fuse_days_by_site={'tencent': 2, 'sina': 2},
+                             stop_reason='fuse:sina'), 'sina')['stop_reason']
+    == 'all_sites_dead')
+# 退役站"不呼叫"而非"呼叫了不计"：API_LOG 是进程内列表，退役前的旧 tag 必须被 skip 掉
+_Y3 = dict(_Y1, calls_by_site={}, ok_by_site={}, last_tick_ts=None,
+           consecutive_fuse_by_site={})
+_f3 = _v28_led_file(_Y3, 'y3.json')
+# 场景还原：API_LOG 是进程内列表，退役前该站当天必然已有呼叫记录。不种这条，
+# "记录循环不 skip 退役站"的变异体不会被本判据抓到（M5 变异实证，终审 I-1 轮）。
+_seed6 = {'tag': CI.TX_TAG, 'site': 'tencent', 'failure': 'transport', 'v28i1_seed': True}
+CI.DC.API_LOG.append(_seed6)
+try:
+    _row6 = CI.capture_tick(tier='ramp', now=dt.datetime(2026, 11, 16, 10, 0),
+                            led_path=_f3, frames_path=os.path.join(_T11, 'f6.jsonl'))
+finally:
+    CI.DC.API_LOG.remove(_seed6)
+with open(_f3, encoding='utf-8') as _fh:
+    _led6 = json.load(_fh)
+V['retired_site_is_never_called'] = (
+    _led6['calls_by_site'] == {'sina': 1}
+    and 'tencent' not in _led6['consecutive_fuse_by_site']
+    and all(f['site'] != 'tencent' for f in _row6['failures'])
+    and CI.tick_plan(dict(_led6, calls_by_site={'tencent': 8, 'sina': 1}),
+                     _C, 9e9, 0.0)['allow'] is True)   # 退役站当日残量到 cap 也不拦另一站
 _L6B = dict(_f, skipped_ticks=0, calls_by_site={}, ok_by_site={},          # dict() 是浅拷贝：内层容器不给新的
             consecutive_fuse_by_site={}, fuse_days_by_site={},             # 就会把上面 _seq 的 3 次失败算进本帧
-            stop_reason=None, retired_site=None)                           # 本帧要的是一份干净的计数器，不是 _seq 的残局
+            fuse_last_date_by_site={},                                     # record_site_result 现在写这里，
+            stop_reason=None, retired_sites=[])                           # 本帧要的是一份干净的计数器，不是 _seq 的残局
 for _site in ('tencent', 'sina'):
     CI.record_site_result(_L6B, _site, False)
 V['failed_call_is_not_a_missing_frame'] = (
@@ -700,9 +783,9 @@ with open(_L10H, encoding='utf-8') as _fh:
 V['stamp_disagreement_increment_is_pinned'] = (
     _row_h['stamp_disagreement'] == 1 and _led_h['stamp_disagreement'] == 1)
 
-EXPECTED_JUDGEMENTS = 97      # 93（Task 1–10 终态，终审报告同数）+ 终审修复派发追加 4 条：
-                              # #6 腾讯输出键集钉 / #16 write_ledger 源码钉 / #24 锚随动扰动 / I-2 disagreement 递增
-                              # Ruling 35/37/38 的级联历史（84→87→92→93）见 progress.md
+EXPECTED_JUDGEMENTS = 103     # 97（终审修复派发终态）+ I-1 退役跨日修复追加 6 条：
+                              # 熔断日戳记 / roll 结转两分支 / 单退役续跑 / 双退役隔日仍拦 / 终态写入 / 退役不呼叫
+                              # 计数历史：84→87（Ruling 35）→92→93（Ruling 37/38）→97（终审）→103（I-1）
 V['verifier_judgement_count_pinned'] = (len(V) + 1 == EXPECTED_JUDGEMENTS)   # +1：本条此刻还没进 V——
                                                            # 写成 len(V) == 92 就永远差一条，判据自己红给自己
 

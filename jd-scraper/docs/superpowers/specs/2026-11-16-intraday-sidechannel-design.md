@@ -103,7 +103,22 @@ HKDCNY 即期；进程自持到收盘自动退出；全部调用计入独立台�
 | 站间隔 | 继承 `fetch()` 全局 `REQUEST_INTERVAL = 0.35s`（`finance_deep_collector.py:36`） | 同 |
 | 修复预算 | 继承 `REPAIR_BUDGET_PER_SITE = 3`（`finance_deep_collector.py:91`） | 同 |
 | 熔断 | 同站连续 3 次 `transport`/`bot_wall` → 当日整站停摆 + 写 `stop_reason`；下一个自然日才是下一次合法尝试 | 同 |
-| 退役 | 任一主机连续 2 个交易日熔断 → 该站下线，只留另一站，并在 ledger 标 `retired_site` | 同 |
+| 退役 | 任一主机连续 2 个交易日熔断 → 该站下线，只留另一站，并在 ledger 记 `retired_sites` 列表（跨日机制见 §7.1） | 同 |
+
+### 7.1 退役与熔断的跨日语义（终审 I-1 修复，用户 2026-11-17 确认）
+
+生产执行体是每天 09:25 新起的进程，台账按日重建——所以下面四条是"连续 2 个交易日熔断"
+这句话的机械定义，缺一条该机制就只在字面上存在：
+
+1. **连续性判据**：`fuse_days_by_site` 记连续熔断日数。换日重建（`roll_ledger`）时，仅当
+   `fuse_last_date_by_site[site]` 等于台账旧 date（上一被尝试日就是熔断日）才结转，否则清零——
+   中间穿插过被尝试且未熔断的日子，链就断。
+2. **空档日不断链**：周末／机器关机不产生台账写入，没有"干净的尝试日"穿插，链保持。通道无法
+   区分休市与停摆，保守方向是下线——与 §15.5 `skipped_ticks` 不回补同口径（用户确认项）。
+3. **退役＝永久下线**：`retired_sites` 跨日保留，仅人工修改台账可复活；退役站不发起任何调用
+   （是"不呼叫"，不是"呼叫了不计"）。
+4. **全下线终态**：两站都在 `retired_sites` 时 `apply_retirement` 写 `stop_reason='all_sites_dead'`；
+   且 `tick_plan` 直接从 `retired_sites` 派生拦截（不依赖 `stop_reason` 跨日存活），隔日重启同样拦。
 
 满速是日更（60 次/日）的 2.6 倍请求量，全压在两台当前 100% 成功的主机上——这是本设计唯一真实代价，
 也是必须先 60 分钟灰度 3 个交易日的全部理由。
@@ -162,7 +177,8 @@ data/intraday_ledger.json         当日累计 + 停摆原因
 ledger schema：
 ```
 {as_of, date, ticks, skipped_ticks, calls_by_site, ok_by_site, consecutive_fuse_by_site,
- last_tick_ts, session_date, cadence_s, stop_reason, retired_site, non_trading}
+ fuse_days_by_site, fuse_last_date_by_site, retired_sites,
+ last_tick_ts, session_date, cadence_s, stop_reason, non_trading}
 ```
 
 - 原子写：先写 `.tmp` 再 `os.replace`；`.jsonl` 用追加句柄 + 每行 `flush`
@@ -313,8 +329,9 @@ BAND_POLICY = {
   `ok_by_site/calls_by_site` 均 == 1.0 **且** 零熔断 **且** `stamp_disagreement` 累计 == 0
   （最后一条是 §8.1 的自检：非零说明我对报时字段的理解仍然错，不许带病升速）。
 - **第 2 步**：降 5 分钟、扩 H 窗到 16:00。
-- **退役条件**：任一主机连续 2 个交易日熔断 → 该站下线；两站都熔断 → 旁路整体下线并保留 ledger
-  作为不可得证据。旁路属可选功能，出问题直接关，不影响日更链路一个字。
+- **退役条件**：任一主机连续 2 个交易日熔断 → 该站下线；两站都退役 → 旁路整体下线并保留 ledger
+  作为不可得证据。连续性与跨日结转按 §7.1 的机械定义判（终审 I-1 前该机制不可达，修复后以
+  `retired_sites` 派生拦截，隔日重启仍拦）。旁路属可选功能，出问题直接关，不影响日更链路一个字。
 
 ## 14. 交付物
 
