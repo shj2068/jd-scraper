@@ -4,6 +4,8 @@
 判据名与阈值先写死（spec §10 十二条 + 派生自检），再看结果。
 本文件自己不出网：socket 被换成会抛错的垫片，写只进 tempfile。
 """
+import ast
+import copy
 import datetime as dt
 import json
 import os
@@ -31,7 +33,7 @@ V['stamp8_accepts_compact_and_separated'] = (
     CI.stamp8('20261116150001') == '20261116'
     and CI.stamp8('2026-11-16 15:00:01') == '20261116'
     and CI.stamp8('2026年11月16日 15:00:00') == '20261116')
-V['stamp8_returns_none_when_date_not_evidenced'] = (
+V['stamp8_returns_none_when_fewer_than_8_digits'] = (
     CI.stamp8('15:00:01') is None and CI.stamp8('') is None
     and CI.stamp8(None) is None)
 V['today8_uses_full_date_not_string_prefix'] = (
@@ -86,6 +88,10 @@ V['tencent_reads_only_evidenced_indices'] = (
     and CI.parse_tencent(_TX)['sh000001']['pct'] == 1.23)
 V['tencent_amount_yi_divides_by_1e8'] = (
     CI.parse_tencent(_TX)['sh000001']['amount_yi'] == round(1234567890 / 1e8, 4))
+# 终审 #6：上面两条只查键值，扩读下标（如加 'high': f[4]）照样绿——输出键集把"只读有证据的五个索引"钉死
+V['tencent_output_keys_are_exactly_the_evidenced_six'] = (
+    set(CI.parse_tencent(_TX)['sh000001']) ==
+    {'name', 'last', 'pct', 'amount_yi', 'quote_stamp', 'quote_raw'})
 V['tencent_zero_price_is_not_silently_dropped'] = (
     'sh000001' not in CI.parse_tencent(_TX.replace('3888.88', '0.00', 1))
     or CI.parse_tencent(_TX.replace('3888.88', '0.00', 1))['sh000001']['last'] <= 0)
@@ -120,7 +126,8 @@ V['sina_fx_last_field_has_no_payload_tail'] = (          # 恰好 11 字段是 `
 # vals[0]/[1]/[2]/[3]/[9]/[10] 读出来的 time/bid/ask/prev_close/name/day_pct，以及真实字段数 raw_n（实测 18）。
 # 用它反向拼一条响应、整条记录逐键比对——身份键 'pair' 也一起被钉住。18 字段时旧切割污染的是没人读的 v[17]，
 # 所以上一条才用 11 字段这个门槛边界构造：它证明的是接缝，不是生产形状。
-_FXR = json.load(open(CI.DEEP_OUT, encoding='utf-8'))['fx_spot_cross_check']['fx_shkdcny']
+with open(CI.DEEP_OUT, encoding='utf-8') as _fh:
+    _FXR = json.load(_fh)['fx_spot_cross_check']['fx_shkdcny']
 _FXF = ['0'] * _FXR['raw_n']
 for _i, _v in ((0, _FXR['time']), (1, str(_FXR['bid'])), (2, str(_FXR['ask'])),
                (3, str(_FXR['prev_close'])), (9, _FXR['name']), (10, _FXR['day_pct'])):
@@ -183,17 +190,18 @@ V['ledger_path_is_not_the_daily_density_ledger'] = (
     CI.LEDGER_PATH != getattr(CI.v27, 'LEDGER_PATH')
     and not os.path.exists(CI.v27.LEDGER_PATH + '.tmp')
     and not os.path.exists(CI.LEDGER_PATH + '.tmp'))    # 验证器自己的 .tmp 只该出现在 tempfile 目录里
-_CODE8 = '\n'.join(l for l in open(os.path.join(os.path.dirname(CI.__file__),
-                             'collector_intraday_v28.py'), encoding='utf-8')
-                  if not l.lstrip().startswith('#'))   # 整文件扫会把 Task 1 那句"绝不复用 save_ledger()"的注释也算成复用
+with open(os.path.join(os.path.dirname(CI.__file__),
+                       'collector_intraday_v28.py'), encoding='utf-8') as _fh:
+    _CODE8 = '\n'.join(l for l in _fh if not l.lstrip().startswith('#'))   # 整文件扫会把 Task 1 那句"绝不复用 save_ledger()"的注释也算成复用
 V['ledger_never_reuses_save_ledger'] = (
     'save_ledger' not in _CODE8 and getattr(CI, 'save_ledger', None) is None)
 _rows = [os.path.join(_TMP, 'fr.jsonl'), os.path.join(_TMP, 'fr.jsonl')]
 CI.append_frame({'seq': 1, 'status': 'ok'}, path=_rows[0])
 CI.append_frame({'seq': 2, 'status': 'ok'}, path=_rows[0])
+with open(_rows[0], encoding='utf-8') as _fh:
+    _lines0 = [l for l in _fh if l.strip()]
 V['jsonl_is_append_only_one_line_per_tick'] = (
-    len([l for l in open(_rows[0], encoding='utf-8') if l.strip()]) == 2
-    and json.loads(open(_rows[0], encoding='utf-8').readlines()[0])['seq'] == 1)
+    len(_lines0) == 2 and json.loads(_lines0[0])['seq'] == 1)
 _txp = {'sh601088': {'name': 'x', 'last': 39.0, 'pct': 1.0, 'amount_yi': 4.8,
                      'quote_stamp': '20261116', 'quote_raw': '20261116150001'},
         'hk01088': {'name': 'y', 'last': 43.36, 'pct': 0.5, 'amount_yi': 2.2,
@@ -311,8 +319,9 @@ V['frame_slots_lost_while_dead_are_counted_once'] = (
     and CI.missing_frames(dict(_f, started_at=None), _C, 3600 * 5) == 0)
 
 # ============ 判据 11/12：带锚必须是派生值 ============
-_SRC = open(os.path.join(os.path.dirname(CI.__file__),
-                         'collector_intraday_v28.py'), encoding='utf-8').read()
+with open(os.path.join(os.path.dirname(CI.__file__),
+                       'collector_intraday_v28.py'), encoding='utf-8') as _fh:
+    _SRC = _fh.read()
 _BLOCK = re.compile(r'^\s*(BAND_POLICY|CAPS)\s*=\s*\{.*?^\}', re.S | re.M)
 _NO_CONST = re.compile(r'^[A-Z][A-Z0-9_]*\s*=')
 _STR = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"'
@@ -344,8 +353,17 @@ V['trigger_bands_derived_not_typed'] = (_typed_price_literals(_SRC) == [])
 V['window_is_read_verbatim_not_typed'] = (
     all(tok not in _SRC for tok in ('243', '247', '1.247', '42.0', '42.88',
                                     '377.6', '550', '448.0')))
-_D = json.load(open(CI.DEEP_OUT, encoding='utf-8'))
-_M = json.load(open(CI.METRICS_OUT, encoding='utf-8'))
+# 终审 #16（变异实证）：remove+rename 突变体下 ledger_atomic_roundtrip 仍全绿——行为判据抓不到
+# "dump 成功后、rename 之前目标文件不存在"的窗口（Windows 上 os.rename 目标存在即抛 FileExistsError）。
+# 这条在源码面钉住 write_ledger 用 os.replace，且该函数体内不得出现 remove/rename。
+_V28_WL_SRC = _SRC[_SRC.index('def write_ledger'):_SRC.index('def frame_path')]
+V['ledger_atomic_write_is_replace_not_remove_rename'] = (
+    'os.replace(' in _V28_WL_SRC
+    and 'os.remove(' not in _V28_WL_SRC and 'os.rename(' not in _V28_WL_SRC)
+with open(CI.DEEP_OUT, encoding='utf-8') as _fh:
+    _D = json.load(_fh)
+with open(CI.METRICS_OUT, encoding='utf-8') as _fh:
+    _M = json.load(_fh)
 _B = CI.derive_bands(_D, _M)
 V['bands_are_keyed_by_named_group'] = (
     set(_B['bands']) == {'hk01088#年带', 'hk00700#PE档', 'hk00700#右侧带', 'hk00700#失效位',
@@ -376,6 +394,25 @@ V['format_band_survives_a_missing_price'] = (
     '缺失' in CI.format_band('hk01088#年带', {'price': None, 'lo': 1.0, 'hi': 1.01,
                                             'anchors': {'a': 1.0, 'b': 1.01},
                                             'spread': 0.01, 'converged': True, 'notes': []}))
+# 终审 #24：判据 11 的"字符串剥离 + ≥50 阈值"给写死价格留了假绿通道（41.5 这类锚既 <50
+# 又可藏进注记）。这条在行为面钉"带锚是派生值"：扰动神华H收盘 ×1.5，H 端派生锚必须随动，
+# A 端/FX 派生的锚（parity_40/dy_target）不得被污染，窗口不得被改写。
+_D15 = copy.deepcopy(_D)
+for _r15 in _D15['year_price_history']['series']['中国神华H(01088.HK)']['daily']:
+    if _r15.get('close'):
+        _r15['close'] = _r15['close'] * 1.5
+_B15 = CI.derive_bands(_D15, _M)
+_A0 = _B['bands']['hk01088#年带']['anchors']
+_A15 = _B15['bands']['hk01088#年带']['anchors']
+V['band_anchors_follow_perturbed_input'] = (
+    _A0['ma20'] is not None and _A0['p50'] is not None
+    and abs(_A15['ma20'] - _A0['ma20'] * 1.5) < 1e-6
+    and abs(_A15['p50'] - _A0['p50'] * 1.5) < 1e-6
+    and (_A0['ma120'] is None or abs(_A15['ma120'] - _A0['ma120'] * 1.5) < 1e-6)
+    and (_A0.get('ma250') is None or abs(_A15['ma250'] - _A0['ma250'] * 1.5) < 1e-6)
+    and abs(_A15['parity_40'] - _A0['parity_40']) < 1e-9
+    and abs(_A15['dy_target'] - _A0['dy_target']) < 1e-9
+    and _B15['window'] == _B['window'])
 
 # ============ 判据 1/2/3/4：隔离由 grep 与哈希证明 ============
 _EX = ['analyze_v27.py', 'audit_unavailable_claims_v29.py', 'test_chinabond_anchor_v210.py',
@@ -385,8 +422,11 @@ _EX = ['analyze_v27.py', 'audit_unavailable_claims_v29.py', 'test_chinabond_anch
 _SIDE_TOKENS = ['collector_intraday_v28', 'data/intraday', 'intraday_ledger',
                 'band_anchors', 'quote_stamp', 'unfilled_codes']
 _HERE = os.path.dirname(CI.__file__)
-_hits = [(f, tok) for f in _EX for tok in _SIDE_TOKENS
-         if tok in open(os.path.join(_HERE, f), encoding='utf-8').read()]
+_hits = []
+for _f_ex in _EX:
+    with open(os.path.join(_HERE, _f_ex), encoding='utf-8') as _fh:
+        _src_ex = _fh.read()
+    _hits += [(_f_ex, tok) for tok in _SIDE_TOKENS if tok in _src_ex]
 V['daily_chain_never_reads_intraday'] = (_hits == [])
 _T8 = tempfile.mkdtemp(prefix='v28tick')
 _L8 = os.path.join(_T8, 'led.json')
@@ -435,8 +475,9 @@ V['shimmed_run_is_an_honest_empty_frame'] = (
 _REQ8 = sorted({c for _, c in _SY['tx']} | {c for _, c in _SY['sina']})
 V['requested_but_absent_codes_are_registered'] = (          # 前置修正 H 的证法：被静默丢弃的标的必须现身在这里
     _row['unfilled_codes'] == _REQ8 and _row['symbols'] == {})
-V['shimmed_unparsable_frame_is_registered_as_skipped'] = (
-    json.load(open(_L8, encoding='utf-8'))['skipped_ticks'] == 1)
+with open(_L8, encoding='utf-8') as _fh:
+    _led8 = json.load(_fh)
+V['shimmed_unparsable_frame_is_registered_as_skipped'] = (_led8['skipped_ticks'] == 1)
 _sites = {str(e.get('url', '')) for e in CI.DC.API_LOG}
 V['push2_never_called'] = (
     not any(('push2' in u) or ('eastmoney' in u) for u in _sites))
@@ -499,9 +540,11 @@ _rc2 = CI.run_loop(tier='ramp', sleep=_f2.sleep, clock=_f2.clock, max_ticks=99,
                                         'session_date': None, 'band_anchors': {},
                                         'unfilled_codes': [], 'stamp_raw': {},
                                         'src_checked': 'weekend', 'seq': 1})
+with open(_L9b, encoding='utf-8') as _fh:
+    _led9b = json.load(_fh)
 V['weekend_exits_without_a_tick'] = (
     _rc2 == 0 and _f2.calls == 0 and not os.path.exists(_F9b)
-    and json.load(open(_L9b, encoding='utf-8'))['stop_reason'] == 'weekend')
+    and _led9b['stop_reason'] == 'weekend')
 _L9c, _F9c = _L9('c')
 _f3 = _Fake()
 _rc3 = CI.run_loop(tier='ramp', sleep=_f3.sleep, clock=_f3.clock, max_ticks=99,
@@ -555,7 +598,8 @@ def _tick_writes_ledger_then_closes(**k):
             'src_checked': 'session_close_h', 'seq': 7}
 _rc7 = CI.run_loop(tier='ramp', sleep=_f7.sleep, clock=_f7.clock, max_ticks=99,
                    led_path=_L9g, frames_path=_F9g, tick_fn=_tick_writes_ledger_then_closes)
-_led_after = json.load(open(_L9g, encoding='utf-8'))
+with open(_L9g, encoding='utf-8') as _fh:
+    _led_after = json.load(_fh)
 V['loop_reloads_ledger_after_tick'] = (
     _rc7 == 0 and _led_after.get('stop_reason') == 'session_close_h'
     and _led_after.get('ticks') == 7)
@@ -568,8 +612,8 @@ _ROWS = []
 if os.path.isdir(CI.FRAME_DIR):
     for fn in sorted(os.listdir(CI.FRAME_DIR)):
         if fn.endswith('.jsonl'):
-            _ROWS += [json.loads(l) for l in
-                      open(os.path.join(CI.FRAME_DIR, fn), encoding='utf-8') if l.strip()]
+            with open(os.path.join(CI.FRAME_DIR, fn), encoding='utf-8') as _fh:
+                _ROWS += [json.loads(l) for l in _fh if l.strip()]
 _last = _ROWS[-1] if _ROWS else {}
 V['gbk_ok_and_symbols_complete'] = (
     len(_ROWS) > 0
@@ -622,13 +666,43 @@ try:
         pass
 finally:
     CI.append_frame = _orig_append
+if os.path.exists(_L10F):
+    with open(_L10F, encoding='utf-8') as _fh:
+        _led_f = json.load(_fh)
 V['ledger_written_even_if_frame_append_fails'] = (
     os.path.exists(_L10F)
-    and json.load(open(_L10F, encoding='utf-8'))['calls_by_site'] == {'tencent': 1, 'sina': 1})
+    and _led_f['calls_by_site'] == {'tencent': 1, 'sina': 1})
 
-EXPECTED_JUDGEMENTS = 93      # Task 1–10 追加的判据总数，与验收行 `[93/93]` 同数（92 条实现 + 这条计数钉）
-                              # Ruling 35：Task 9 修复轮 1 追加 3 条（84→87），级联 89→92
-                              # Ruling 37/38：Task 10 注入判据再 +1（87 基 + 5 线上 + 1 注入 = 93）
+# ---- 终审 I-2：collector 里 disagreement→台账 stamp_disagreement 的递增落点原本无判据----
+# 该计数是 §13 升第 2 步满速的前置尺子（累计非零不许升速），删掉递增语句此前全绿。
+# 注入法：monkeypatch decide_session 把 disagreement 翻 True，垫片帧走完整 capture_tick，
+# 断言台账与帧行同时 +1（读的是台账落盘值，不是内存字典）。
+_T10H = tempfile.mkdtemp(prefix='v28disagree')
+_L10H = os.path.join(_T10H, 'led.json')
+_F10H = os.path.join(_T10H, 'f.jsonl')
+_orig_decide = CI.decide_session
+
+
+def _decide_disagrees(_tx, _sina, _today, _hhmm, _led, weekend=False):
+    _d = _orig_decide(_tx, _sina, _today, _hhmm, _led, weekend)
+    _d['disagreement'] = True
+    return _d
+
+
+CI.decide_session = _decide_disagrees
+try:
+    _row_h = CI.capture_tick(tier='ramp', now=dt.datetime(2026, 11, 16, 10, 0),
+                             led_path=_L10H, frames_path=_F10H)
+finally:
+    CI.decide_session = _orig_decide
+with open(_L10H, encoding='utf-8') as _fh:
+    _led_h = json.load(_fh)
+V['stamp_disagreement_increment_is_pinned'] = (
+    _row_h['stamp_disagreement'] == 1 and _led_h['stamp_disagreement'] == 1)
+
+EXPECTED_JUDGEMENTS = 97      # 93（Task 1–10 终态，终审报告同数）+ 终审修复派发追加 4 条：
+                              # #6 腾讯输出键集钉 / #16 write_ledger 源码钉 / #24 锚随动扰动 / I-2 disagreement 递增
+                              # Ruling 35/37/38 的级联历史（84→87→92→93）见 progress.md
 V['verifier_judgement_count_pinned'] = (len(V) + 1 == EXPECTED_JUDGEMENTS)   # +1：本条此刻还没进 V——
                                                            # 写成 len(V) == 92 就永远差一条，判据自己红给自己
 

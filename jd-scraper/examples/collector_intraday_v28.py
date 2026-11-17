@@ -245,7 +245,7 @@ def merge_symbols(tx, sina, fx, expect):
         if not row['last'] or row['last'] <= 0:
             unfilled_codes.append(code)
             continue
-        if code in expect.get('ohlc_missing_codes', []) and row['high'] is None:
+        if row['high'] is None:      # 任何 OHLC 空洞都登记，不限已知无证据清单（终审 #13：清单外意外缺失不得静默）
             unfilled_fields.append(code)
         symbols[code] = row
     for code, s in sina.items():            # 腾讯没回这支、新浪回了：新浪行单独成立（fx 不进 quotes）
@@ -541,7 +541,7 @@ def derive_bands(deep, metrics):
     if tx_xq.get('price') and tx_xq.get('pe_ttm') and t_closes:
         eps = tx_xq['price'] / tx_xq['pe_ttm']                       # 同源同快照
         tiers = {'pe_%s' % p: eps * p for p in BAND_POLICY['PE_TIER']}
-        tiers['eps'] = eps
+        # eps 是展示锚（notes 首条），不进极差集合——它不是价格坐标，混入会让 spread 恒为 14/1−1（终审 OOS-1）
         flow = next((e for e in (metrics.get('flow_history') or [])
                      if TX_FLOW_NAME in str(e.get('name'))), None)
         ma20, s20 = mean(t_closes, MA_SHORT), stdev(_rets(t_closes)[-MA_SHORT:])
