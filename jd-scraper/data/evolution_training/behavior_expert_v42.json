@@ -1,0 +1,98 @@
+{
+  "version": "4.2",
+  "updated_at": "2026-11-17T20:03:36.741251",
+  "model": "Behavior Expert - 行为模式分析引擎（v4.2 进化：旁路节奏与跨日连续性）",
+  "predecessor": "3.3",
+  "cadence_ramp": {
+    "description": "先 60 分钟×3 个交易日灰度，判据全绿且两站健康才降 5 分钟；stamp_disagreement 非零是升档硬门",
+    "observed": {
+      "cadence_s": 3600,
+      "ticks": 1,
+      "skipped_ticks": 0,
+      "stamp_disagreement": 0
+    },
+    "entries": [
+      {
+        "statement": "升档前置条款（第 1 步→第 2 步）",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "升档前置"
+        }
+      },
+      {
+        "statement": "节奏下限判据（间隔≥cadence_s*0.8）",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "cadence_floor_respected"
+        }
+      },
+      {
+        "statement": "stamp 分歧计数是升档硬门",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "stamp_disagreement"
+        }
+      }
+    ]
+  },
+  "cross_day_continuity": {
+    "description": "行为状态（熔断/退役）跨日经台账结转继续生效；生产形态是每日新进程，不是常驻",
+    "entries": [
+      {
+        "statement": "单站退役次日续跑判据",
+        "evidence": {
+          "file": "examples/test_intraday_isolation_v28.py",
+          "grep": "single_retired_site_continues_next_day"
+        }
+      },
+      {
+        "statement": "第二站退役写终态判据",
+        "evidence": {
+          "file": "examples/test_intraday_isolation_v28.py",
+          "grep": "second_retirement_writes_all_sites_dead_terminal"
+        }
+      }
+    ]
+  },
+  "uniform_interval_corroboration": {
+    "description": "v3.3 结论（均匀间隔优于随机）在旁路上得到一致性佐证：固定 cadence 调度、无随机抖动，首日 skipped=0",
+    "inherited_from": "data/evolution_training/behavior_expert_v33.json",
+    "entries": [
+      {
+        "statement": "节奏字段在台账中固定记录",
+        "evidence": {
+          "file": "data/intraday_ledger.json",
+          "grep": "cadence_s"
+        }
+      }
+    ]
+  },
+  "observation_indicators": {
+    "description": "旁路新增三个可观测指标，作为后续轮次的行为证据面",
+    "new_in_v42": [
+      "stamp_disagreement（两站报时分歧）",
+      "unfilled_codes（空值代码集）",
+      "band_anchors 派生一致性（带锚必须是派生值）"
+    ],
+    "entries": [
+      {
+        "statement": "带锚派生判据",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "trigger_bands_derived_not_typed"
+        }
+      },
+      {
+        "statement": "空值代码必须在第 0 步打印并修规则",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "unfilled_codes"
+        }
+      }
+    ]
+  },
+  "confidence": {
+    "value": 0.85,
+    "basis": "同样受限于 1 个交易日样本；v3.3 的 300RPM/间隔结论未重测，仅引用"
+  }
+}

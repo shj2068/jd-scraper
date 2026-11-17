@@ -1,0 +1,47 @@
+{
+  "version": "ACRA v4.2",
+  "release_date": "2026-11-17",
+  "predecessor": "ACRA v4.1",
+  "evolution_type": "纯本地证据驱动（用户 2026-11-17 选定）：零新增外部请求，v3.3 限流结论原样继承",
+  "evolution_summary": "吸收 v2.8 盘中旁路的真实运行证据与隔离判据方法论，形成通道分级/预算治理/熔断退役跨日语义/授权信号/判据鉴别力五类决策条目与四类行为条目",
+  "evidence_index": {
+    "frame_files": [
+      "20261117.jsonl"
+    ],
+    "frames_total": 1,
+    "ledger_day1": {
+      "ticks": 1,
+      "calls_by_site": {
+        "tencent": 1,
+        "sina": 1
+      },
+      "ok_by_site": {
+        "tencent": 1,
+        "sina": 1
+      },
+      "stamp_disagreement": 0
+    },
+    "pinned_judgement_count": "103",
+    "final_review_mutation_rows": 12,
+    "i1_judgements_grepped": [
+      "fuse_event_dates_the_streak_for_the_rollover",
+      "roll_keeps_adjacent_streak_and_zeroes_stale",
+      "single_retired_site_continues_next_day",
+      "both_retired_stay_blocked_after_reload",
+      "second_retirement_writes_all_sites_dead_terminal",
+      "retired_site_is_never_called"
+    ]
+  },
+  "new_knowledge_files": {
+    "decision": "data/evolution_training/decision_expert_v42.json",
+    "behavior": "data/evolution_training/behavior_expert_v42.json"
+  },
+  "discipline": {
+    "mutation_self_check": "每条判据引用都经 verify_evidence() 机器核对；证据缺失即拒写",
+    "no_fabricated_numbers": "未给出任何成功率/提速百分比，全部数字为台账或文件实测"
+  },
+  "limits_and_next": [
+    "运行证据仅 1 个交易日 1 帧（20261117，盘前自检帧），升档语义的实战检验从 2026-11-18 cron 首触发开始",
+    "灰度 3 日判据全绿后应复评 confidence 并考虑吸收真实多日熔断/退役样本（若发生）"
+  ]
+}
