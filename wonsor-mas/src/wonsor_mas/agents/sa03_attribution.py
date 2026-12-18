@@ -181,12 +181,25 @@ class SA03Attribution(SubAgent):
         )
 
         # 步骤 3：执行（D1–D3 自动填；D4–D6 大模型组织语言，不改判）
-        prompt = (
-            f"seam={seam_id} verdict={verdict_txt} category={category} "
-            f"causes={[c['cause'] for c in root_causes]} pattern={temporal['pattern']}"
-        )
+        prompt_vars = {
+            "seam_id": seam_id, "verdict": verdict_txt, "category": category,
+            "causes": [c["cause"] for c in root_causes], "pattern": temporal["pattern"],
+        }
+        prompt_registry = getattr(self.world, "prompts", None)
+        if prompt_registry is not None:
+            rendered = prompt_registry.render("SA-03", "8d_d4_d6", **prompt_vars)
+            prompt = rendered.text
+            prompt_version = rendered.version_id
+            template_hash = rendered.template_hash
+        else:
+            prompt = (
+                f"seam={seam_id} verdict={verdict_txt} category={category} "
+                f"causes={[c['cause'] for c in root_causes]} pattern={temporal['pattern']}"
+            )
+            prompt_version, template_hash = "", ""
         llm_text = self.world.llm.complete(
             agent="SA-03", task="8d_d4_d6", prompt=prompt, budget=budget,
+            prompt_version=prompt_version, template_hash=template_hash,
         ).text
         draft_8d = {
             "D1": f"成立小组：SA-03 归因诊断（trace_key={trace_key}）",
@@ -278,10 +291,27 @@ class SA03Attribution(SubAgent):
             cause = f"指标 {metric} 漂移"
         trace_key = ctx.get("trace_key", "")
         budget = ctx.get("budget")
+        prompt_vars = {
+            "metric": metric, "value": value, "threshold": threshold,
+            "severity": severity, "category": category,
+        }
+        prompt_registry = getattr(self.world, "prompts", None)
+        if prompt_registry is not None:
+            rendered = prompt_registry.render("SA-03", "drift_review", **prompt_vars)
+            drift_prompt = rendered.text
+            prompt_version = rendered.version_id
+            template_hash = rendered.template_hash
+        else:
+            drift_prompt = (
+                f"alert metric={metric} value={value} threshold={threshold} "
+                f"severity={severity} category={category}"
+            )
+            prompt_version, template_hash = "", ""
         llm_text = self.world.llm.complete(
             agent="SA-03", task="drift_review",
-            prompt=f"alert metric={metric} value={value} threshold={threshold} severity={severity} category={category}",
+            prompt=drift_prompt,
             budget=budget,
+            prompt_version=prompt_version, template_hash=template_hash,
         ).text
         root_causes = [{
             "cause": cause, "category": category, "score": 0.8,

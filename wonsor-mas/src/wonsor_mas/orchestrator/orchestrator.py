@@ -103,6 +103,7 @@ class Orchestrator:
         self.unroutable: list[dict[str, Any]] = []
         self.rollbacks_completed: list[str] = []
         self.auto_confirm = True
+        self.on_task_complete: Any = None
         self.seam_counter = 0
         self._handlers = {
             "weld.result": self._exec_single_seam,
@@ -274,6 +275,19 @@ class Orchestrator:
                     "outcome": (task.result or {}).get("outcome"),
                 },
             )
+            # 可选回调：被动反馈采集（进化未启用时不挂载，行为与原版完全一致）
+            if self.on_task_complete is not None:
+                try:
+                    self.on_task_complete(task)
+                except Exception as exc:  # noqa: BLE001 - 反馈采集失败不得影响任务结果
+                    self.world.audit.append(
+                        "SA-ORCH", "evolution.observe_failed",
+                        trace_key=task.trace_key, executed_at_ms=self.clock.now_ms(),
+                        detail={
+                            "task_id": task_id,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        },
+                    )
 
     # ------------------------------------------------------------------ 基础能力
     def _audit(self, task: TaskRecord | None, actor: str, action: str,

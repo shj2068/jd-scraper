@@ -40,6 +40,15 @@ class SA08Governance(SubAgent):
         except NoActiveModelError:
             return None
 
+    def _policy(self, slot_id: str, default: float) -> float:
+        policies = getattr(self.world, "policies", None)
+        if policies is None:
+            return float(default)
+        try:
+            return float(policies.value(slot_id, default))
+        except (TypeError, ValueError):
+            return float(default)
+
     # ------------------------------------------------------------------ 分发
     def handle(self, task_input: dict[str, Any], ctx: dict[str, Any]) -> AgentResult:
         kind = task_input.get("kind")
@@ -121,16 +130,22 @@ class SA08Governance(SubAgent):
             mean_conf = metrics.get("mean_confidence")
             base_conf = metrics.get("baseline_confidence")
             bias = metrics.get("bias_mm")
-            if reject_rate is not None and float(reject_rate) > REJECT_RATE_THRESHOLD:
-                metric, value, threshold = "reject_rate", float(reject_rate), REJECT_RATE_THRESHOLD
+            reject_rate_threshold = self._policy(
+                "policy:SA-08:drift_reject_rate", REJECT_RATE_THRESHOLD,
+            )
+            confidence_drop_threshold = self._policy(
+                "policy:SA-08:drift_confidence_drop", CONFIDENCE_DROP_THRESHOLD,
+            )
+            if reject_rate is not None and float(reject_rate) > reject_rate_threshold:
+                metric, value, threshold = "reject_rate", float(reject_rate), reject_rate_threshold
                 severity = "high" if float(reject_rate) > 0.3 else "medium"
             elif bias is not None and abs(float(bias)) > 0.1:
                 metric, value, threshold, severity = "bias_mm", float(bias), 0.1, "high"
             elif (mean_conf is not None and base_conf is not None
-                  and (float(base_conf) - float(mean_conf)) > CONFIDENCE_DROP_THRESHOLD):
+                  and (float(base_conf) - float(mean_conf)) > confidence_drop_threshold):
                 metric = "confidence_drop"
                 value = round(float(base_conf) - float(mean_conf), 4)
-                threshold, severity = CONFIDENCE_DROP_THRESHOLD, "medium"
+                threshold, severity = confidence_drop_threshold, "medium"
         payload = {
             "alert_id": new_id("DRIFT"),
             "metric": metric,

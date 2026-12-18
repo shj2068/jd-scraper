@@ -17,6 +17,8 @@ PCT_DIMS = ("power_kw", "speed_m_per_min", "gas_flow_lpm")
 # 红线一：仅离线/影子环境运行、绝不允许触达产线写通道的子智能体
 OFFLINE_ONLY_AGENTS = frozenset({"SA-05"})
 LINE_WRITE_ACTIONS = frozenset({"parameter_write", "write_line", "apply_params", "plc_write"})
+# 红线一在自进化上的延伸：提示词/策略版本发布只能在离线/影子的 SA-05 执行
+EVOLUTION_WRITE_ACTIONS = frozenset({"prompt_publish", "policy_publish"})
 
 
 def bias_exceeded(bias_mm: float | None) -> bool:
@@ -28,10 +30,14 @@ def cumulative_exceeded(offset_pct: float | None) -> bool:
 
 
 def assert_offline_evolution(agent_id: str, action: str) -> None:
-    """红线一闸门：离线子智能体触碰产线写动作直接拒绝。"""
+    """红线一闸门：离线子智能体不得触碰产线写动作；在线子体不得发布提示词/策略。"""
     if agent_id in OFFLINE_ONLY_AGENTS and action in LINE_WRITE_ACTIONS:
         raise PermissionDeniedError(
             f"红线一：{agent_id} 属于离线/影子环境，禁止执行产线写动作 {action}"
+        )
+    if action in EVOLUTION_WRITE_ACTIONS and agent_id not in OFFLINE_ONLY_AGENTS:
+        raise PermissionDeniedError(
+            f"红线一：提示词/策略版本只能在离线/影子环境由 SA-05 发布，{agent_id} 禁止动作 {action}"
         )
 
 

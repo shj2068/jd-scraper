@@ -16,6 +16,8 @@ class LLMResponse:
     task: str
     model: str = "deterministic-llm-stub"
     tokens: int = 0
+    prompt_version: str = ""
+    template_hash: str = ""
 
 
 class DeterministicLLM:
@@ -24,17 +26,31 @@ class DeterministicLLM:
         self.calls: list[dict] = []
         self._lock = threading.Lock()
 
-    def complete(self, *, agent: str, task: str, prompt: str, budget=None) -> LLMResponse:
+    def complete(
+        self,
+        *,
+        agent: str,
+        task: str,
+        prompt: str,
+        budget=None,
+        prompt_version: str = "",
+        template_hash: str = "",
+    ) -> LLMResponse:
         if budget is not None:
             budget.charge_call("model", note=f"{agent}:{task}")
         text = self._render(task, prompt)
-        resp = LLMResponse(text=text, task=task, tokens=max(1, len(prompt) // 4))
+        resp = LLMResponse(
+            text=text, task=task, tokens=max(1, len(prompt) // 4),
+            prompt_version=prompt_version, template_hash=template_hash,
+        )
         with self._lock:
             self.calls.append({
                 "agent": agent,
                 "task": task,
                 "at_ms": self.clock.now_ms() if self.clock else None,
                 "tokens": resp.tokens,
+                "prompt_version": prompt_version,
+                "template_hash": template_hash,
             })
         return resp
 

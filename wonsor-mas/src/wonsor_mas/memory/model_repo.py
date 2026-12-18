@@ -25,6 +25,7 @@ class ModelRepository:
         self._events: list[dict[str, Any]] = []
         self._pending_rollback: dict[str, Any] | None = None
         self._lock = threading.RLock()
+        self.on_rollback: Any = None
 
     # -- 内部事件 ----------------------------------------------------------
     def _event(self, action: str, version: str, writer: str, reason: str = "") -> None:
@@ -121,6 +122,12 @@ class ModelRepository:
             self._bundles[to_version]["status"] = "active"
             self._bundles[to_version]["activated_at_ms"] = self.clock.now_ms() if self.clock else 0.0
             self._event("rollback", to_version, writer, reason)
+            cb = self.on_rollback
+            if cb is not None:
+                try:
+                    cb(copy.deepcopy(self._bundles[to_version]))
+                except Exception:  # noqa: BLE001 - 联动回滚失败不影响模型回滚本身
+                    pass
 
     # -- 回滚优先级 --------------------------------------------------------
     def request_rollback(self, target_version: str, reason: str, *, writer: str = "SA-08") -> dict[str, Any]:

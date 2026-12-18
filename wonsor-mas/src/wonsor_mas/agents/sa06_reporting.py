@@ -73,10 +73,27 @@ class SA06Reporting(SubAgent):
             f"{i + 1}. {c.get('cause')}（score={c.get('score')}）" for i, c in enumerate(root_causes)
         ) or "不可归因"
 
+        prompt_vars = {
+            "seam_id": seam_id, "verdict": structured_verdict,
+            "category": category, "causes": causes_txt,
+        }
+        prompt_registry = getattr(self.world, "prompts", None)
+        if prompt_registry is not None:
+            rendered = prompt_registry.render("SA-06", "8d_final", **prompt_vars)
+            final_prompt = rendered.text
+            prompt_version = rendered.version_id
+            template_hash = rendered.template_hash
+        else:
+            final_prompt = (
+                f"seam={seam_id} verdict={structured_verdict} "
+                f"category={category} causes={causes_txt}"
+            )
+            prompt_version, template_hash = "", ""
         llm_text = self.world.llm.complete(
             agent="SA-06", task="8d_final",
-            prompt=f"seam={seam_id} verdict={structured_verdict} category={category} causes={causes_txt}",
+            prompt=final_prompt,
             budget=budget,
+            prompt_version=prompt_version, template_hash=template_hash,
         ).text
 
         d4 = draft.get("D4") or llm_text
@@ -185,10 +202,27 @@ class SA06Reporting(SubAgent):
                     "verdict": r.get("verdict"), "model_version": r.get("model_version"),
                 })
         top = hits[0]
+        prompt_vars = {
+            "query": query, "mode_code": top.get("mode_code"),
+            "name": top.get("name"), "root_cause": top.get("root_cause"),
+        }
+        prompt_registry = getattr(self.world, "prompts", None)
+        if prompt_registry is not None:
+            rendered = prompt_registry.render("SA-06", "knowledge_qa", **prompt_vars)
+            qa_prompt = rendered.text
+            prompt_version = rendered.version_id
+            template_hash = rendered.template_hash
+        else:
+            qa_prompt = (
+                f"query={query} top={top.get('mode_code')} {top.get('name')} "
+                f"root_cause={top.get('root_cause')}"
+            )
+            prompt_version, template_hash = "", ""
         llm_text = self.world.llm.complete(
             agent="SA-06", task="knowledge_qa",
-            prompt=f"query={query} top={top.get('mode_code')} {top.get('name')} root_cause={top.get('root_cause')}",
+            prompt=qa_prompt,
             budget=budget,
+            prompt_version=prompt_version, template_hash=template_hash,
         ).text
         answer = (
             f"根据失效模式库 {top.get('mode_code')}（{top.get('name')}）："

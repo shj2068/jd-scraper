@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from ..agents import (
@@ -11,6 +12,7 @@ from ..agents import (
     SA05Calibration, SA06Reporting, SA07Guardian, SA08Governance,
 )
 from ..core.clock import Clock
+from ..evolution import EvolutionEngine, EvolutionStore
 from ..orchestrator import Orchestrator, TaskRecord
 from ..tools.implementations import register_default_tools
 from . import bootstrap
@@ -24,11 +26,38 @@ AGENT_IDS: tuple[str, ...] = (
 
 
 class MASSystem:
-    def __init__(self, *, level: str = "L2", seed_demo: bool = True, auto_confirm: bool = True):
+    def __init__(
+        self,
+        *,
+        level: str = "L2",
+        seed_demo: bool = True,
+        auto_confirm: bool = True,
+        evolution_enabled: bool = True,
+        evolution_dir: str | Path | None = None,
+        auto_promote: bool = False,
+        auto_trigger: bool = True,
+    ):
         self.clock = Clock()
         self.world = SystemWorld(self.clock, level=level)
         self.plant = PlantController(self.clock)
         self.world.plant = self.plant
+        # 自进化：默认内存模式（不落盘）；evolution_enabled=False 时完全不接线以保持生产行为不变
+        self.evolution_engine: EvolutionEngine | None = None
+        if evolution_enabled:
+            self._evolution_store = EvolutionStore(evolution_dir, clock=self.clock)
+            self.evolution_engine = EvolutionEngine(
+                self.clock,
+                store=self._evolution_store,
+                audit=self.world.audit,
+                approvals=self.world.approvals,
+                auto_promote=auto_promote,
+                auto_trigger=auto_trigger,
+            )
+            self.world.evolution = self.evolution_engine
+            self.world.prompts = self.evolution_engine.prompts
+            self.world.policies = self.evolution_engine.policies
+        else:
+            self._evolution_store = None
         self.tool_impls = register_default_tools(
             self.world.tools, archive=self.world.archive,
             app_bus=self.world.app_bus, plant=self.plant, clock=self.clock,
@@ -50,6 +79,9 @@ class MASSystem:
             registry=self.world.registry,
         )
         self.orchestrator.auto_confirm = auto_confirm
+        if self.evolution_engine is not None:
+            self.orchestrator.on_task_complete = self._on_task_complete
+            self.world.models.on_rollback = self.evolution_engine.sync_model_bundle_rollback
         self.messages: list[Any] = []
         self.world.event_bus.subscribe(
             "events", self.orchestrator.on_event, subscriber_id="orchestrator",
@@ -62,6 +94,10 @@ class MASSystem:
     # ------------------------------------------------------------------ 总线采集
     def _collect_message(self, msg: Any) -> None:
         self.messages.append(msg)
+
+    def _on_task_complete(self, task: TaskRecord) -> None:
+        if self.evolution_engine is not None:
+            self.evolution_engine.observe_task(task)
 
     # ------------------------------------------------------------------ 事件提交
     def submit_event(self, event_type: str, payload: dict[str, Any] | None = None, *,
@@ -169,6 +205,75 @@ class MASSystem:
             raise ValueError("没有可回滚的历史版本")
         return self.world.models.request_rollback(target_version, reason, writer="SA-08")
 
+    # ------------------------------------------------------------------ 自进化门面
+    def _require_evolution(self) -> EvolutionEngine:
+        if self.evolution_engine is None:
+            raise RuntimeError("自进化未启用（evolution_enabled=False）")
+        return self.evolution_engine
+
+    def record_feedback(self, kind: str, **payload: Any) -> dict[str, Any]:
+        return self._require_evolution().record_feedback(kind, **payload)
+
+    def evolution_tick(self, slots: list[str] | None = None, **kwargs: Any) -> list[dict[str, Any]]:
+        return self._require_evolution().tick(slots, **kwargs)
+
+    def set_auto_trigger(self, enabled: bool) -> None:
+        self._require_evolution().set_auto_trigger(enabled)
+
+    def promote_evolution(self, candidate_id: str, *, token: Any = None,
+                          approvers: Any = None) -> dict[str, Any]:
+        return self._require_evolution().promote(
+            candidate_id, token=token, approvers=approvers,
+        )
+
+    def grant_evolution_token(self, slot_id: str, max_delta: float,
+                              signers: Any = ("process", "production"), *,
+                              subject: str = "prompt", candidate_id: str = "",
+                              ttl_ms: float = 600_000.0, note: str = ""):
+        return self.world.approvals.grant_evolution_token(
+            slot_id, max_delta, signers, subject=subject,
+            candidate_id=candidate_id, ttl_ms=ttl_ms, note=note,
+        )
+
+    def rollback_evolution(self, slot_id: str | None = None, *, to_version: str | None = None,
+                           reason: str = "", approver: str = "SA-08") -> dict[str, Any]:
+        return self._require_evolution().rollback(
+            slot_id, to_version=to_version, reason=reason, approver=approver,
+        )
+
+    def evolution_guard(self, metrics: dict[str, Any] | None = None, *,
+                        slot_id: str | None = None, reason: str = "") -> dict[str, Any]:
+        return self._require_evolution().guard_after_activate(
+            metrics, slot_id=slot_id, reason=reason,
+        )
+
+    def evolution_status(self) -> dict[str, Any]:
+        if self.evolution_engine is None:
+            return {
+                "enabled": False,
+                "auto_promote": False,
+                "auto_trigger": False,
+                "auto_trigger_watermarks": {},
+                "persistence": {
+                    "enabled": False, "directory": "", "tampered": False,
+                    "tampered_reason": "", "events": 0, "integrity": True,
+                },
+                "active": {},
+                "feedback_count": 0,
+                "candidates_total": 0,
+                "manual_queue": [],
+                "slots": [],
+            }
+        return self.evolution_engine.status()
+
+    def evolution_history(self) -> dict[str, Any]:
+        if self.evolution_engine is None:
+            return {
+                "feedback": [], "registry": [], "candidates": [],
+                "candidate_order": [], "manual_queue": [], "events": [],
+            }
+        return self.evolution_engine.history()
+
     def tool(self, name: str) -> Any:
         if name not in self.tool_impls:
             raise KeyError(f"未知工具实现: {name}")
@@ -185,9 +290,9 @@ class MASSystem:
     def tasks(self) -> list[TaskRecord]:
         return [self.orchestrator.tasks[t] for t in self.orchestrator.task_order]
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, include_evolution: bool = False) -> dict[str, Any]:
         audit = self.world.audit
-        return {
+        snap = {
             "level": self.world.level,
             "tasks_total": len(self.orchestrator.task_order),
             "task_status": self.orchestrator.status_counts(),
@@ -201,6 +306,9 @@ class MASSystem:
             "frozen": self.world.guardian.is_frozen(),
             "messages": len(self.messages),
         }
+        if include_evolution and self.evolution_engine is not None:
+            snap["evolution"] = self.evolution_engine.status()
+        return snap
 
     # ------------------------------------------------------------------ 快捷属性
     @property
@@ -250,3 +358,7 @@ class MASSystem:
     @property
     def permissions(self):
         return self.world.permissions
+
+    @property
+    def evolution(self) -> EvolutionEngine | None:
+        return self.evolution_engine

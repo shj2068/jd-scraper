@@ -601,6 +601,15 @@ class SA04Tuning(SubAgent):
         return False
 
     # ------------------------------------------------------------- 缝后验证
+    def _verify_tolerance(self) -> float:
+        policies = getattr(self.world, "policies", None)
+        if policies is None:
+            return VERIFY_TOLERANCE_MM
+        try:
+            return float(policies.value("policy:SA-04:verify_tolerance_mm", VERIFY_TOLERANCE_MM))
+        except (TypeError, ValueError):
+            return VERIFY_TOLERANCE_MM
+
     def on_next_result(self, weld_payload: dict[str, Any], *, trace_key: str = "",
                        task_id: str | None = None) -> list[Any]:
         pv = self.pending_verify
@@ -614,9 +623,10 @@ class SA04Tuning(SubAgent):
         measured = weld_payload.get("penetration_mm")
         if predicted is None:
             predicted = measured
+        tolerance = self._verify_tolerance()
         converged = (
             predicted is not None and measured is not None
-            and abs(float(measured) - float(predicted)) <= VERIFY_TOLERANCE_MM
+            and abs(float(measured) - float(predicted)) <= tolerance
         )
         if converged:
             self.non_convergence_streak = 0

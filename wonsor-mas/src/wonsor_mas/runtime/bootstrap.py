@@ -77,7 +77,13 @@ def seed_process_cards(world) -> int:
     return world.cards.count()
 
 
-def default_bundle(version: str = DEFAULT_MODEL_VERSION, **judgement_overrides: Any) -> dict[str, Any]:
+def default_bundle(
+    version: str = DEFAULT_MODEL_VERSION,
+    *,
+    prompt_set_version: str = "",
+    policy_set_version: str = "",
+    **judgement_overrides: Any,
+) -> dict[str, Any]:
     judgement = {
         "slope": 0.99, "intercept": 0.02,
         "confidence_threshold": 0.45, "suspect_confidence": 0.75,
@@ -86,7 +92,7 @@ def default_bundle(version: str = DEFAULT_MODEL_VERSION, **judgement_overrides: 
         "ci_z": 1.96,
     }
     judgement.update(judgement_overrides)
-    return {
+    bundle: dict[str, Any] = {
         "version": version,
         "judgement": judgement,
         "threshold_version": "TH-1.0",
@@ -94,10 +100,37 @@ def default_bundle(version: str = DEFAULT_MODEL_VERSION, **judgement_overrides: 
         "response_surface": "RS-20261217-01",
         "policy": "POL-1.0",
     }
+    # 可选字段：引用自进化提示词/策略集合版本（未启用进化时不写入，保持旧 bundle 形状）
+    if prompt_set_version:
+        bundle["prompt_set_version"] = prompt_set_version
+    if policy_set_version:
+        bundle["policy_set_version"] = policy_set_version
+    return bundle
 
 
 def seed_model(world, version: str = DEFAULT_MODEL_VERSION, **judgement_overrides: Any) -> dict[str, Any]:
-    bundle = default_bundle(version, **judgement_overrides)
+    prompt_set_version = ""
+    policy_set_version = ""
+    prompts = getattr(world, "prompts", None)
+    prompt_registry = getattr(prompts, "registry", None) if prompts is not None else None
+    if prompt_registry is not None:
+        try:
+            prompt_set_version = prompt_registry.prompt_set_version()
+        except KeyError:
+            prompt_set_version = ""
+    policies = getattr(world, "policies", None)
+    policy_registry = getattr(policies, "registry", None) if policies is not None else None
+    if policy_registry is not None:
+        try:
+            policy_set_version = policy_registry.policy_set_version()
+        except KeyError:
+            policy_set_version = ""
+    bundle = default_bundle(
+        version,
+        prompt_set_version=prompt_set_version,
+        policy_set_version=policy_set_version,
+        **judgement_overrides,
+    )
     stored = world.models.publish(bundle, writer="SA-05")
     world.models.activate(version, writer="SA-08", reason="bootstrap")
     return stored

@@ -55,7 +55,7 @@ def _shadow_sample(system, seam_id: str) -> dict:
 
 def main() -> int:
     print("########## 湾测多子智能体系统 端到端演示 ##########")
-    system = MASSystem(level="L2", seed_demo=True, auto_confirm=True)
+    system = MASSystem(level="L2", seed_demo=True, auto_confirm=True, evolution_enabled=False)
     token = system.grant_token(
         "L2", {"power_kw": 0.1, "speed_m_per_min": 0.1},
         ["process_engineer", "shift_confirm"], ttl_ms=1_000_000_000.0,
@@ -81,7 +81,7 @@ def main() -> int:
         print("  verify.done:", json.dumps(verify.payload, ensure_ascii=False, default=str))
 
     _section(4, "L1 无授权：仅生成调参建议并转人工确认队列（不写产线）")
-    system_l1 = MASSystem(level="L1", seed_demo=True, auto_confirm=True)
+    system_l1 = MASSystem(level="L1", seed_demo=True, auto_confirm=True, evolution_enabled=False)
     t = system_l1.run_observation(seam_id="DEMO-NG-L1", keyhole_mean_mm=0.85)
     _show_task(t, fields=("outcome", "reason", "sa04_outcome"))
     print("  L1 产线参数（应保持基线）:", json.dumps(system_l1.plant.read_params(), ensure_ascii=False))
@@ -110,7 +110,7 @@ def main() -> int:
     _show_task(t, fields=("outcome", "candidate_version", "version_decision", "shadow"))
 
     _section(8, "三条红线：R-2 偏差冻结 / R-3 累计偏移人工复位")
-    system_b = MASSystem(level="L2", seed_demo=True, auto_confirm=True)
+    system_b = MASSystem(level="L2", seed_demo=True, auto_confirm=True, evolution_enabled=False)
     system_b.guardian.observe_result({"bias_mm": 0.2, "confidence": 0.95})
     print("  偏差 0.2mm 冻结:", system_b.guardian.is_frozen(), " 原因:", system_b.guardian.freeze_reason)
     system_b.guardian.manual_reset("张工", note="金相复核后人工复位")
@@ -136,6 +136,82 @@ def main() -> int:
     _section(10, "系统快照（L2 主系统）")
     snap = system.snapshot()
     print(json.dumps(snap, ensure_ascii=False, indent=2, default=str))
+
+    _section(11, "实时自我进化：反馈采集 → 阈值自动触发 → 影子评估 → 人工队列/令牌转正 → 自动回滚")
+    evo = MASSystem(level="L2", seed_demo=True, auto_confirm=True)
+    slot = "prompt:SA-06:knowledge_qa"
+    print(
+        "  自动触发开关:", "默认开启" if evo.evolution.auto_trigger else "关闭",
+        " 默认自动转正:", evo.evolution.auto_promote,
+    )
+    for _ in range(30):
+        evo.submit_knowledge_query("未熔透 熔深不足")
+    analysis = evo.evolution.analyze([slot])[slot]
+    print(
+        f"  反馈采集: 任务反馈 {evo.evolution.feedback.count(kind='task')} 条，"
+        f"槽位关联 {analysis['related_feedback']}/{analysis['threshold']}，ready={analysis['ready']}"
+    )
+    print(
+        "  自动触发水位:",
+        json.dumps(evo.evolution_status()["auto_trigger_watermarks"], ensure_ascii=False),
+    )
+    auto_audits = evo.audit.query(action="evolution.auto_triggered")
+    if auto_audits:
+        detail = auto_audits[-1].detail
+        print(
+            f"  自动触发: actor={auto_audits[-1].actor} slot={detail['slot_id']} "
+            f"feedback={detail['feedback_count']}/{detail['threshold']} "
+            f"candidates={detail['candidate_ids']} statuses={detail['statuses']}"
+        )
+    print("  现役版本:", evo.evolution.registry.active_version(slot))
+    candidates = [
+        evo.evolution.get_candidate(cid)
+        for cid in evo.evolution.candidate_order
+        if evo.evolution.candidates[cid].slot_id == slot
+    ]
+    cand = candidates[-1]
+    cid = cand["candidate_id"]
+    report = cand.get("eval_report") or {}
+    print(
+        f"  自动提案: 候选 {cid} guard={cand['guard']['reason']}，"
+        f"方案={cand['proposed_content']}"
+    )
+    print(
+        f"  影子评估: passed={report.get('passed')} status={cand['status']} "
+        f"hard_failures={report.get('hard_failures')} annotation={report.get('annotation', '')}"
+    )
+    print("  离线预算:", json.dumps(report.get("budget", {}), ensure_ascii=False))
+    queued = evo.promote_evolution(cid)
+    print(
+        f"  无令牌转正: decision={queued['decision']} queue={queued['queue']} "
+        f"detail={queued['detail']}"
+    )
+    tok = evo.grant_evolution_token(
+        slot, 1.0, ("process", "production"),
+        subject="prompt", candidate_id=cid, ttl_ms=1_000_000_000.0,
+    )
+    promoted = evo.promote_evolution(cid, token=tok)
+    print(
+        f"  持令牌转正: decision={promoted['decision']} mode={promoted['mode']} "
+        f"{promoted['from_version']} → {promoted['to_version']}"
+    )
+    print("  转正后现役版本:", evo.evolution.registry.active_version(slot))
+    qa = evo.submit_knowledge_query("未熔透 熔深不足")
+    call = [c for c in evo.llm.calls if c["task"] == "knowledge_qa"][-1]
+    print(
+        f"  在线只读新版本: task={qa.task_id} status={qa.status} "
+        f"prompt_version={call['prompt_version']} template_hash={call['template_hash'][:12]}…"
+    )
+    rolled = evo.evolution_guard({"primary_metric_drop": 0.05})
+    print(
+        f"  指标恶化自动回滚: decision={rolled['decision']} triggers={rolled['triggers']} "
+        f"reason={rolled['reason']}"
+    )
+    print("  回滚后现役版本:", evo.evolution.registry.active_version(slot))
+    print(
+        "  审计完整性:", evo.audit.verify_integrity(),
+        " 自进化审计条数:", len(evo.audit.query(action_prefix="evolution.")),
+    )
     print("\n演示结束。")
     return 0
 

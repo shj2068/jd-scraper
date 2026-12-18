@@ -48,6 +48,10 @@ class SystemWorld:
         self.guardian: Any = None
         self.plant: Any = None
         self.sensor_profiles: list[dict[str, Any]] = []
+        # 自进化只读视图与引擎（未启用时保持 None，在线子体回退内置常量/内联提示词）
+        self.prompts: Any = None
+        self.policies: Any = None
+        self.evolution: Any = None
 
     def set_level(self, level: str) -> None:
         if level not in LEVELS:
