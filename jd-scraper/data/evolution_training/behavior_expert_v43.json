@@ -1,0 +1,189 @@
+{
+  "version": "4.3",
+  "updated_at": "2026-12-20T11:30:54.641744",
+  "model": "Behavior Expert - 行为模式分析引擎（v4.3 进化：多日灰度帧形与满速档节奏参数）",
+  "predecessor": "4.2",
+  "inherited_baseline_file": "data/evolution_training/behavior_expert_v42.json",
+  "cadence_transition": {
+    "description": "灰度 60 分钟（jitter 0）在全部 13 帧生效；满速档 5 分钟 ± 15s 抖动（±5%），run_loop 每轮按 cadence±jitter sleep",
+    "observed": {
+      "gray_cadence_set": [
+        3600
+      ],
+      "forced_frames": 0,
+      "full_cadence_s": 300,
+      "full_jitter_s": 15,
+      "jitter_pct_of_cadence": 5.0
+    },
+    "entries": [
+      {
+        "statement": "节奏下限判据：相邻 tick 间隔 ≥ cadence_s*0.8",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "cadence_floor_respected"
+        }
+      },
+      {
+        "statement": "run_loop 每轮 sleep 为 cadence±jitter",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "caps['cadence_s'] + random.uniform(-caps['jitter_s'], caps['jitter_s'])"
+        }
+      },
+      {
+        "statement": "cadence_s 随档位写入台账",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "led['cadence_s'] = caps['cadence_s']"
+        }
+      },
+      {
+        "statement": "满速档 cadence=300s / jitter=15s 写死",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "'full': {'cadence_s': 300, 'jitter_s': 15, 'per_site': 80, 'total': 160,"
+        }
+      },
+      {
+        "statement": "满速档参数被 caps_are_the_spec_numbers 钉死",
+        "evidence": {
+          "file": "examples/test_intraday_isolation_v28.py",
+          "grep": "caps_are_the_spec_numbers"
+        }
+      }
+    ]
+  },
+  "gray_frame_shape": {
+    "description": "灰度实际出帧形：11 个文件 13 帧（1 个非交易日自检帧 + 10 个有帧交易日 12 帧）；多数交易日 1 帧、最高 2 帧；每帧 29 标的、unfilled_codes 全空、stamp_disagreement 全 0",
+    "observed": {
+      "frame_files": [
+        "20261117.jsonl",
+        "20261120.jsonl",
+        "20261130.jsonl",
+        "20261201.jsonl",
+        "20261202.jsonl",
+        "20261203.jsonl",
+        "20261207.jsonl",
+        "20261208.jsonl",
+        "20261210.jsonl",
+        "20261215.jsonl",
+        "20261217.jsonl"
+      ],
+      "frames_total": 13,
+      "status_counts": {
+        "non_trading_holiday": 1,
+        "ok": 7,
+        "session_close_h": 5
+      },
+      "ticks_per_day_distribution": {
+        "1": 9,
+        "2": 2
+      },
+      "ok_days": [
+        "20261120",
+        "20261130",
+        "20261201",
+        "20261202",
+        "20261203",
+        "20261208",
+        "20261215"
+      ],
+      "close_only_days": [
+        "20261207",
+        "20261210",
+        "20261217"
+      ],
+      "non_trading_days": [
+        "20261117"
+      ],
+      "symbols_per_frame": [
+        29
+      ],
+      "unfilled_codes_nonempty_frames": 0,
+      "unfilled_fields_nonempty_frames": 13
+    },
+    "entries": [
+      {
+        "statement": "实测帧记录 cadence_s=3600（灰度档）",
+        "evidence": {
+          "file": "data/intraday/20261217.jsonl",
+          "grep": "\"cadence_s\": 3600"
+        }
+      },
+      {
+        "statement": "实测末帧 unfilled_codes 为空",
+        "evidence": {
+          "file": "data/intraday/20261217.jsonl",
+          "grep": "\"unfilled_codes\": []"
+        }
+      },
+      {
+        "statement": "实测末帧 failures 为空（全期 13 帧同为空，见 observed）",
+        "evidence": {
+          "file": "data/intraday/20261217.jsonl",
+          "grep": "\"failures\": []"
+        }
+      },
+      {
+        "statement": "status 集合含 non_trading_holiday 与 session_close_h",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "non_trading_holiday"
+        }
+      },
+      {
+        "statement": "帧以 append-only 追加落盘",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "def append_frame"
+        }
+      }
+    ]
+  },
+  "execution_body_cadence_dominance": {
+    "description": "帧稀疏（每日 1–2 帧、12 个工作日无帧）与零失败并存 → 节奏损失由本地执行体离线/休眠支配，而非通道失败；满速档（80 帧/日）会把这一风险放大得更明显",
+    "observed": {
+      "frames_total": 13,
+      "trading_days_with_frames": 10,
+      "weekdays_without_frames": 12,
+      "frames_with_failures": 0,
+      "fuse_days_by_site": {},
+      "retired_sites": []
+    },
+    "entries": [
+      {
+        "statement": "spec 预先登记：09:25 cron 依赖机器可执行状态，旁路会同样漏帧",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "09:25 cron 依赖机器当时在可执行状态"
+        }
+      },
+      {
+        "statement": "本地 cron 只在 App/运行体在线时执行",
+        "evidence": {
+          "file": "../.superpowers/sdd/2026-11-16-intraday-sidechannel/progress.md",
+          "grep": "本地 cron 只在 App/运行体在线时执行"
+        }
+      },
+      {
+        "statement": "漏帧只登记不回补",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "缺口只登记不回补"
+        }
+      },
+      {
+        "statement": "复评任务离线过期（Ruling 47/48 留痕）",
+        "evidence": {
+          "file": "../.superpowers/sdd/2026-11-16-intraday-sidechannel/progress.md",
+          "grep": "60ec2b87"
+        }
+      }
+    ]
+  },
+  "confidence": {
+    "value": 0.88,
+    "previous": 0.85,
+    "basis": "多日零失败/零报时分歧支持小幅上调；但每日 1–2 帧使 cadence 行为只在 2 帧日各被观察一次，满速 300s 节奏尚无实战样本，v3.3 的 300RPM/间隔结论仍未重测、仅引用"
+  }
+}
