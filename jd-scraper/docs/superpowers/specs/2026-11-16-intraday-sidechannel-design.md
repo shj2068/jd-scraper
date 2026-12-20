@@ -197,15 +197,17 @@ ledger schema：
 |---|---|---|
 | `SERIES` 腾讯列 | 24（全有值） | 逐字用 `tx_sym`，一次 GET 全部带上 |
 | `SERIES` 新浪列 | **14**（`sina_sym is not None`） | 其余 10 条港股按 `series_without` 的既有结论**不走新浪日线源** |
-| 新浪港股指数 | 2 | `b_rt_hsi`、`b_rt_hkHSTECH`，出处 `finance_api_probe.py:56`。单列一份带注释的证据表，不与 `SERIES` 混写 |
+| 新浪港股指数 | 0（证据表留名 2） | `b_rt_hsi`、`b_rt_hkHSTECH`，出处 `finance_api_probe.py:56`。**前置修正 H：probe 产物实测空串（200/53B/`hq_str_b_rt_hsi="";`）→ 不进新浪请求表**，只在 collector 的 `SINA_HK_EMPTY_FORM` 单列带注释的证据表留名留证据，不与 `SERIES` 混写，等实测有形式再换 |
 | ETF（`allocations_v27` 带数字代码的） | 5 | `沪深300ETF(510300)`、`半导体ETF(512480)`、`恒生互联网ETF(513330)`、`科创50ETF(588000)`、`创业板ETF(159915)`；代码从 `allocations_v27` 的括号内现取，前缀按 `SERIES` 既有规则（`5x/6x→sh`、`0xx/1xx/3xx→sz`） |
 | 可转债ETF/指数化工具(中证转债) | 0 | **`allocations_v27` 里这个条目没有数字代码 → 登记为不采，不去猜代码** |
 | FX | 1 | 新浪 `fx_shkdcny` |
 
-预期计数：腾讯 29 支、新浪 22 支 + FX。前缀规则对 ETF **未被本仓库证据覆盖**，所以它由实测兜底：
+预期计数：腾讯 29 支、新浪 19 支 + FX（新浪合计 20；前置修正 H 后 `b_rt_*` 两条不请求，
+14 SERIES + 5 ETF = 19，加 FX 共 20）。前缀规则对 ETF **未被本仓库证据覆盖**，所以它由实测兜底：
 第 0 步必须打印 `unfilled_codes`（返回空或 `last<=0` 的代码），非空则**改掉规则而不是放过帧**。
 
-判据 9 的阈值改为由此派生：`len(symbols) == 29`（腾讯侧全量），且新浪侧命中数 == 22，
+判据 9 的阈值改为由此派生：`len(symbols) == 29`（腾讯侧全量），且新浪侧命中数 == 19
+（运行时由 `SERIES`/`allocations_v27` 派生，不写死常量），
 任何一支 `last<=0` 落进 `unfilled_codes` 并使该帧 `status=degraded`。
 
 ## 10. 隔离验证器
@@ -223,7 +225,7 @@ ledger schema：
 | 6 | `per_site_daily_cap` | `calls_by_site[site]` ≤ 当日生效上限（灰度 8／满速 80） |
 | 7 | `session_date_self_evidenced` | 每帧 `session_date` == 文件名日期，或该帧 `status ∈ {non_trading_holiday, stamp_unparsable}`；且 `session_date` 必须等于两站 `stamp8` 的较早者 |
 | 8 | `no_signal_emitted` | 产物递归键集中不含 `signal/weight/score/adj/ratchet/sigma_target` |
-| 9 | `gbk_ok_and_symbols_complete` | 腾讯侧 `len(symbols) == 29`、新浪侧命中 `== 22`（均由 §9.1 派生，不写死常量式表达，实际以运行时 `SERIES` 长度算出），所有 `last > 0`，`unfilled_codes == []` |
+| 9 | `gbk_ok_and_symbols_complete` | 腾讯侧 `len(symbols) == 29`、新浪侧命中 `== 19`（均由 §9.1 派生，不写死常量式表达，实际以运行时 `SERIES` 长度算出），所有 `last > 0`，`unfilled_codes == []` |
 | 10 | `fuse_stops_same_day` | 构造两次熔断事件 + 第三次 → 断言当日 `ticks` 不再增长 |
 | 11 | `trigger_bands_derived_not_typed` | 扫 `collector_intraday_v28.py` 源码：`BAND_POLICY` 块以外，任何 ≥ 50 的 float 字面量出现在价格比较/打印语句中即 FAIL。即"政策旋钮可以是字面量，带锚必须是派生值"。上一轮的 `42.0/42.88/377.6/550/448.0` 属禁止形态 |
 | 12 | `trigger_bands_window_is_closed_session` | 派生函数使用的窗 begin/end 必须逐字等于运行时读到的 `year_price_history.window`（**不得写死 243/247**——11-16 那跑已把窗滚动过，写死根数就是再造一把旧尺子）；`ma250` 是否存在由实测 N 判定并打印 N |
