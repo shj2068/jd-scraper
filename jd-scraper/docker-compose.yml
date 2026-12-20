@@ -7,15 +7,15 @@ services:
     ports:
       - "3001:3001"
     volumes:
-      # Persist collected data
       - ./data:/app/data
-      # Mount config for easy editing
       - ./config:/app/config:ro
     environment:
       - JD_RPC_PORT=3001
       - JD_RPC_POOL_SIZE=3
       - JD_RPC_HEADLESS=true
-      # Optional: proxy configuration
+      # TLS 指纹预设
+      - JD_TLS_PRESET=chrome120
+      # 代理配置（可选）
       # - HTTP_PROXY=http://proxy:8080
       # - HTTPS_PROXY=http://proxy:8080
     restart: unless-stopped
@@ -25,8 +25,36 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+    networks:
+      - jd-network
 
-  # Optional: separate Node.js signing service (for development)
+  # 京东金融数据采集服务（反爬虫增强版）
+  jd-finance:
+    build: .
+    container_name: jd-finance
+    command: >
+      sh -c "
+        cd /app/node && node server.js &
+        sleep 3 &&
+        cd /app && python tests/test_real_api.py -t all -k $${JD_SECRET_KEY:-test_key}
+      "
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+    environment:
+      - JD_RPC_PORT=3001
+      - JD_SECRET_KEY=${JD_SECRET_KEY:-}
+      - JD_TLS_PRESET=chrome120
+      - JD_APP_KEY=jd_finance_app
+      - JD_CLIENT_VERSION=10.5.0
+    depends_on:
+      - jd-scraper
+    networks:
+      - jd-network
+    profiles:
+      - finance
+
+  # 开发环境：分离 Node.js 签名服务
   jd-sign-server:
     image: node:20-slim
     container_name: jd-sign-server
@@ -41,5 +69,25 @@ services:
       - POOL_SIZE=3
       - HEADLESS=true
     restart: unless-stopped
+    networks:
+      - jd-network
     profiles:
       - dev
+
+  # Frida Hook 服务（用于逆向获取密钥）
+  jd-frida:
+    build: .
+    container_name: jd-frida
+    command: >
+      python frida_hooks/jd_finance_hook.py -p com.jd.jrapp
+    volumes:
+      - ./data:/app/data
+      - /dev/bus/usb:/dev/bus/usb
+    privileged: true
+    network_mode: host
+    profiles:
+      - frida
+
+networks:
+  jd-network:
+    driver: bridge
