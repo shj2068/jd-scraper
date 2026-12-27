@@ -1,0 +1,199 @@
+{
+  "version": "4.3",
+  "updated_at": "2026-12-20T11:30:54.641744",
+  "model": "Decision Expert - 智能决策引擎（v4.3 进化：v2.8 旁路多日灰度实测与升档执行吸收）",
+  "predecessor": "4.2",
+  "basis": "本文件全部条目为本地证据驱动；未进行任何新的对目标主机实测（零新增外部请求）；v4.2 全部条目原样继承、未重述",
+  "inherited_baseline_file": "data/evolution_training/decision_expert_v42.json",
+  "ramp_to_full_promotion": {
+    "description": "灰度→满速升档：§13 四前置在 10 个有帧交易日/13 帧上全绿，用户批准后只改同一条 cron 的命令行加 --tier-full；full 档参数与 H 窗 16:00 早已写死在代码并被判据钉住（代码零修改）",
+    "observed": {
+      "trading_days_with_frames": 10,
+      "ok_days": 7,
+      "close_only_days": 3,
+      "non_trading_days": 1,
+      "frames_total": 13,
+      "per_site_calls": 13,
+      "per_site_ok": 13,
+      "ok_rate_per_site": 1.0,
+      "frames_with_failures": 0,
+      "stamp_disagreement_max": 0,
+      "unfilled_codes_nonempty_frames": 0,
+      "symbols_per_frame": [
+        29
+      ],
+      "cadence_set": [
+        3600
+      ],
+      "weekdays_without_frames": 12
+    },
+    "entries": [
+      {
+        "statement": "升档前置四条（§10 十二条全绿、两站 ok/calls=1.0、零熔断、stamp_disagreement 累计 0）",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "升档前置"
+        }
+      },
+      {
+        "statement": "第 2 步定义：降 5 分钟、扩 H 窗到 16:00",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "**第 2 步**：降 5 分钟、扩 H 窗到 16:00"
+        }
+      },
+      {
+        "statement": "满速档参数写死在 CAPS['full']（300s/±15s/每站 80/全场 160/80 帧）",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "'full': {'cadence_s': 300, 'jitter_s': 15, 'per_site': 80, 'total': 160,"
+        }
+      },
+      {
+        "statement": "H 窗尾 16:00 以常量写死（SESSION_TAIL_H）",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "SESSION_TAIL_A, SESSION_TAIL_H = '15:00', '16:00'"
+        }
+      },
+      {
+        "statement": "--tier-full 是进入满速档的唯一开关",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "tier = 'full' if '--tier-full' in argv else 'ramp'"
+        }
+      },
+      {
+        "statement": "满速参数已被判据 caps_are_the_spec_numbers 钉死",
+        "evidence": {
+          "file": "examples/test_intraday_isolation_v28.py",
+          "grep": "caps_are_the_spec_numbers"
+        }
+      },
+      {
+        "statement": "升档执行：同一条 cron 只改命令行加 --tier-full（revision 2）",
+        "evidence": {
+          "file": "../.superpowers/sdd/2026-11-16-intraday-sidechannel/progress.md",
+          "grep": "--tier-full"
+        }
+      },
+      {
+        "statement": "升档复评与执行留痕（Ruling 48，2026-12-20）",
+        "evidence": {
+          "file": "../.superpowers/sdd/2026-11-16-intraday-sidechannel/progress.md",
+          "grep": "Ruling 48"
+        }
+      }
+    ]
+  },
+  "gray_budget_utilization": {
+    "description": "灰度期实测预算利用率：每日 1–2 帧，远低于灰度上限 8/站/日；两站全期各 13 次调用全部成功（帧 calls/ok 为当日累计，口径取每日末帧）",
+    "observed": {
+      "per_site_calls_total": 13,
+      "per_site_ok_total": 13,
+      "ok_rate_per_site": 1.0,
+      "ticks_per_day_distribution": {
+        "1": 9,
+        "2": 2
+      },
+      "ledger_last_day": {
+        "date": "20261217",
+        "calls_by_site": {
+          "tencent": 1,
+          "sina": 1
+        },
+        "ok_by_site": {
+          "tencent": 1,
+          "sina": 1
+        },
+        "cadence_s": 3600,
+        "stop_reason": "session_close_h"
+      }
+    },
+    "entries": [
+      {
+        "statement": "每站当日上限固定表述（灰度 8／满速 80）",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "per_site_daily_cap"
+        }
+      },
+      {
+        "statement": "采集器 retries=0，失败只计熔断不重试",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "retries=0"
+        }
+      },
+      {
+        "statement": "断帧按槽位计数（missing_frames）",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "def missing_frames"
+        }
+      }
+    ]
+  },
+  "execution_body_dependency": {
+    "description": "本地执行体可用性是帧稀疏的主导变量：13 帧零失败而每日仅 1–2 帧、12 个工作日无帧 → 漏帧来自执行体离线/休眠而非通道；0 帧日不计不回补",
+    "observed": {
+      "frames_with_failures": 0,
+      "weekdays_without_frames": 12,
+      "fuse_days_by_site": {},
+      "retired_sites": [],
+      "consecutive_fuse_by_site": {
+        "tencent": 0,
+        "sina": 0
+      }
+    },
+    "entries": [
+      {
+        "statement": "spec §15.5 预先登记同一风险：09:25 cron 依赖机器可执行状态，旁路会同样漏帧",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "09:25 cron 依赖机器当时在可执行状态"
+        }
+      },
+      {
+        "statement": "漏帧不回补（历史分钟数据不可得，回补即编造）",
+        "evidence": {
+          "file": "docs/superpowers/specs/2026-11-16-intraday-sidechannel-design.md",
+          "grep": "不回补"
+        }
+      },
+      {
+        "statement": "断帧只登记不回补",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "缺口只登记不回补"
+        }
+      },
+      {
+        "statement": "进程存活上限 7 小时（process_cap）兜底卡死进程",
+        "evidence": {
+          "file": "examples/collector_intraday_v28.py",
+          "grep": "PROCESS_CAP_S = 7 * 3600"
+        }
+      },
+      {
+        "statement": "本地 cron 只在 App/运行体在线时执行（整周离线=全槽停摆，Ruling 47）",
+        "evidence": {
+          "file": "../.superpowers/sdd/2026-11-16-intraday-sidechannel/progress.md",
+          "grep": "本地 cron 只在 App/运行体在线时执行"
+        }
+      },
+      {
+        "statement": "一次性复评任务因离线过期未触发，复评于 2026-12-20 补做",
+        "evidence": {
+          "file": "../.superpowers/sdd/2026-11-16-intraday-sidechannel/progress.md",
+          "grep": "60ec2b87"
+        }
+      }
+    ]
+  },
+  "confidence": {
+    "value": 0.92,
+    "previous": 0.9,
+    "basis": "多日证据面扩到 10 个有帧交易日/13 帧且前置四条全绿、升档已执行，较 v4.2 的 1 帧样本小幅上调；因帧稀疏（每日 1–2 帧）、满速档尚无实战帧、无真实熔断/退役样本，不上调至 0.95+"
+  }
+}

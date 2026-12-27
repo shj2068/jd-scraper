@@ -1,0 +1,126 @@
+{
+  "version": "ACRA v4.3",
+  "release_date": "2026-12-20",
+  "predecessor": "ACRA v4.2",
+  "evolution_type": "纯本地证据驱动：零新增外部请求；吸收 v2.8 盘中旁路多日灰度实测（11-17~12-17）与升档执行（Ruling 48）证据",
+  "evolution_summary": "把灰度期 10 个有帧交易日/13 帧的实测形态、§13 升档前的复核结论与执行记录、以及「本地执行体可用性是帧稀疏主导变量」的教训写入决策/行为知识库，并复评 v4.2 confidence",
+  "evidence_index": {
+    "frame_files": [
+      "20261117.jsonl",
+      "20261120.jsonl",
+      "20261130.jsonl",
+      "20261201.jsonl",
+      "20261202.jsonl",
+      "20261203.jsonl",
+      "20261207.jsonl",
+      "20261208.jsonl",
+      "20261210.jsonl",
+      "20261215.jsonl",
+      "20261217.jsonl"
+    ],
+    "frames_total": 13,
+    "trading_days_with_frames": [
+      "20261120",
+      "20261130",
+      "20261201",
+      "20261202",
+      "20261203",
+      "20261207",
+      "20261208",
+      "20261210",
+      "20261215",
+      "20261217"
+    ],
+    "ok_days": [
+      "20261120",
+      "20261130",
+      "20261201",
+      "20261202",
+      "20261203",
+      "20261208",
+      "20261215"
+    ],
+    "close_only_days": [
+      "20261207",
+      "20261210",
+      "20261217"
+    ],
+    "non_trading_days": [
+      "20261117"
+    ],
+    "ticks_per_day_distribution": {
+      "1": 9,
+      "2": 2
+    },
+    "per_site_calls": 13,
+    "per_site_ok": 13,
+    "ok_rate_per_site": 1.0,
+    "frames_with_failures": 0,
+    "stamp_disagreement_max": 0,
+    "symbols_per_frame": [
+      29
+    ],
+    "unfilled_codes_nonempty_frames": 0,
+    "cadence_set": [
+      3600
+    ],
+    "weekdays_without_frames": [
+      "20261118",
+      "20261119",
+      "20261123",
+      "20261124",
+      "20261125",
+      "20261126",
+      "20261127",
+      "20261204",
+      "20261209",
+      "20261211",
+      "20261214",
+      "20261216"
+    ],
+    "ledger_last_day": {
+      "date": "20261217",
+      "ticks": 1,
+      "calls_by_site": {
+        "tencent": 1,
+        "sina": 1
+      },
+      "ok_by_site": {
+        "tencent": 1,
+        "sina": 1
+      },
+      "fuse_days_by_site": {},
+      "retired_sites": [],
+      "consecutive_fuse_by_site": {
+        "tencent": 0,
+        "sina": 0
+      },
+      "stamp_disagreement": 0,
+      "stop_reason": "session_close_h"
+    },
+    "pinned_judgement_count": "103",
+    "confidence_v42": {
+      "decision": 0.9,
+      "behavior": 0.85
+    },
+    "confidence_v43": {
+      "decision": 0.92,
+      "behavior": 0.88
+    }
+  },
+  "accounting_correction": "Ruling 48 中「两站 calls=15、ok=15」系把逐帧累计值重复相加；帧 calls/ok 为当日累计（roll_ledger 换日归零），应按每日末帧计：两站各 calls=13、ok=13（11-17 1 帧 + 10 个交易日 12 帧，每帧每站 1 次）。ok/calls=1.0/1.0 不变，§13 前置结论不变；以 Ruling 49 与 v4.3 报告为准",
+  "new_knowledge_files": {
+    "decision": "data/evolution_training/decision_expert_v43.json",
+    "behavior": "data/evolution_training/behavior_expert_v43.json"
+  },
+  "discipline": {
+    "mutation_self_check": "每条条目引用都经 verify_evidence() 机器核对（file ∋ grep）；证据缺失即拒写；另做一次坏 grep 注入的鉴别力对照",
+    "no_fabricated_numbers": "全部数字为帧/台账/文件实测或 grep 引用，未给出任何估算或提速百分比"
+  },
+  "limits_and_next": [
+    "满速档（--tier-full，cadence 300s ±15s）尚无任何实战帧；cron 8b534b93 revision 2 下次触发 2026-12-21 09:25 CST 才首次运行",
+    "灰度实测帧稀疏（每日 1–2 帧、10 个有帧交易日仅 12 帧、12 个工作日无帧）：根因为本地执行体离线/休眠，非链路缺陷；满速档同样受该风险支配",
+    "无真实熔断/退役样本：fuse/retire 语义仍只由离线判据与验证器证明，未被实战触发",
+    "confidence 仅小幅上调（decision 0.9→0.92、behavior 0.85→0.88）；待满速档积累多日帧后再评"
+  ]
+}

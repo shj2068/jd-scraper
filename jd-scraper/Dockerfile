@@ -35,6 +35,9 @@ RUN ln -s /usr/local/lib/node_modules/.bin/* /usr/local/bin/ 2>/dev/null || true
 # Copy application code
 COPY python/ /app/python/
 COPY config/ /app/config/
+COPY skills/ /app/skills/
+COPY frida_hooks/ /app/frida_hooks/
+COPY tests/ /app/tests/
 COPY main.py agent.py agent_report.py pyproject.toml ./
 
 # Create data directories

@@ -1,0 +1,455 @@
+{
+  "source": "GBZ195-2026_工业智能体自查打分表_20261217.xlsx",
+  "items": [
+    {
+      "seq": "1",
+      "clause": "6.1",
+      "module": "感知",
+      "item": "设备状态监控：设备运行、健康、报警状态的持续获取",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "2",
+      "clause": "6.1",
+      "module": "感知",
+      "item": "产线特征获取：节拍、稼动率、工艺参数等产线级特征",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "3",
+      "clause": "6.1",
+      "module": "感知",
+      "item": "多源数据同步：跨设备、跨系统的数据同步与时间对齐",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "4",
+      "clause": "6.1",
+      "module": "感知",
+      "item": "多模态数据感知：视觉、振动、温度、声音等多模态融合",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "5",
+      "clause": "6.2",
+      "module": "记忆",
+      "item": "设备操作数据存储：操作日志、参数变更、报警历史",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "6",
+      "clause": "6.2",
+      "module": "记忆",
+      "item": "产线工艺参数记录：按批次、工单、工位可追溯检索",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "7",
+      "clause": "6.2",
+      "module": "记忆",
+      "item": "历史数据结构化关联：工单—设备—质量—人员打通",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "8",
+      "clause": "6.2",
+      "module": "记忆",
+      "item": "多模态上下文索引：图像、曲线、文档、日志统一索引",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "9",
+      "clause": "6.2",
+      "module": "记忆",
+      "item": "生产知识与经验沉淀：规则、案例库、改善记录可复用",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "10",
+      "clause": "6.3",
+      "module": "推理",
+      "item": "机理引导的设备故障诊断：不依赖黑箱，结论可解释",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "11",
+      "clause": "6.3",
+      "module": "推理",
+      "item": "长程产线任务拆解：多工序、多约束条件下的可执行分解",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "12",
+      "clause": "6.3",
+      "module": "推理",
+      "item": "候选策略模拟推演：换型、排产、工艺窗口的后果预演",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "13",
+      "clause": "6.3",
+      "module": "推理",
+      "item": "语义逻辑关联校验：结论与机理、规则、标准是否自洽",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "14",
+      "clause": "6.3",
+      "module": "推理",
+      "item": "复杂工况逻辑推演与多维因果分析能力",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "15",
+      "clause": "6.4",
+      "module": "规划",
+      "item": "机器人运动规划：上下料、转轴上料、装配路径规划",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "16",
+      "clause": "6.4",
+      "module": "规划",
+      "item": "产线多设备协作规划：节拍匹配、缓冲区与互锁关系",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "17",
+      "clause": "6.4",
+      "module": "规划",
+      "item": "生产资源动态调度：人、机、料、测的动态分配",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "18",
+      "clause": "6.4",
+      "module": "规划",
+      "item": "采购与外协策略规划：交期、成本与产能联动",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "19",
+      "clause": "6.4",
+      "module": "规划",
+      "item": "任务意图到动作序列的路径编排与可行性校验",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "20",
+      "clause": "6.5",
+      "module": "决策",
+      "item": "异常工况即时处置：堵料、超差、报警的当班闭环",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "21",
+      "clause": "6.5",
+      "module": "决策",
+      "item": "人机协同动态决策：建议—确认—执行的责任链清晰",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "22",
+      "clause": "6.5",
+      "module": "决策",
+      "item": "多维业务参数寻优：成本、节拍、良率、能耗权衡",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "23",
+      "clause": "6.5",
+      "module": "决策",
+      "item": "作业合规校验：工艺纪律、安全规程、标准条款校验",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "24",
+      "clause": "6.5",
+      "module": "决策",
+      "item": "基于机理与业务目标的自主策略决定与风险评估",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "25",
+      "clause": "6.6",
+      "module": "执行",
+      "item": "机器人运动精密控制：力控、位置、速度的精度与稳定",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "26",
+      "clause": "6.6",
+      "module": "执行",
+      "item": "工艺参数实时调校：压装力、焊接功率、拧紧扭矩在线调整",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "27",
+      "clause": "6.6",
+      "module": "执行",
+      "item": "软件底层 API 调用：PLC、MES、CAD 等系统可被安全调用",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "28",
+      "clause": "6.6",
+      "module": "执行",
+      "item": "指令执行状态回传：执行结果可确认、可追溯",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "29",
+      "clause": "6.6",
+      "module": "执行",
+      "item": "决策指令到控制参数的转换与执行反馈校验",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "30",
+      "clause": "6.7",
+      "module": "通信",
+      "item": "分布式无线链路接入：AGV、移动终端、无线传感节点",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "31",
+      "clause": "6.7",
+      "module": "通信",
+      "item": "现场实时总线交互：Profinet／EtherCAT／OPC UA 通畅",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "32",
+      "clause": "6.7",
+      "module": "通信",
+      "item": "跨域数据交换标准封装：语义、格式、单位统一",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "33",
+      "clause": "6.7",
+      "module": "通信",
+      "item": "全链路信息模型互通：设备—边缘—平台—系统一致",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "34",
+      "clause": "6.7",
+      "module": "通信",
+      "item": "协议与指令语义转换、异构智能体协同通信",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "35",
+      "clause": "6.8",
+      "module": "演化",
+      "item": "机器人／设备持续学习：新工况样本回流与迭代",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "36",
+      "clause": "6.8",
+      "module": "演化",
+      "item": "工况环境自适应补偿：温漂、磨损、来料波动的自动修正",
+      "dimension": "物理空间",
+      "score": "",
+      "weight": 3.0,
+      "supplement": false
+    },
+    {
+      "seq": "37",
+      "clause": "6.8",
+      "module": "演化",
+      "item": "模型参数在线微调：可控、可评估、可回滚",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "38",
+      "clause": "6.8",
+      "module": "演化",
+      "item": "仿真增强数据回流：数字孪生与合成数据用于训练",
+      "dimension": "信息系统",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "39",
+      "clause": "6.8",
+      "module": "演化",
+      "item": "跨场景泛化与在线自适应学习机制",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": false
+    },
+    {
+      "seq": "40",
+      "clause": "S",
+      "module": "补充项",
+      "item": "S1 数据底座：设备编码／时间戳／单位／工位工序／缺陷码五字段统一",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": true
+    },
+    {
+      "seq": "41",
+      "clause": "S",
+      "module": "补充项",
+      "item": "S2 编排层：多智能体调度、任务仲裁、失败重试与超时处理",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": true
+    },
+    {
+      "seq": "42",
+      "clause": "S",
+      "module": "补充项",
+      "item": "S3 实时性分层：硬实时边界与智能体介入边界书面明确",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": true
+    },
+    {
+      "seq": "43",
+      "clause": "S",
+      "module": "补充项",
+      "item": "S4 安全与责任：安全联锁、人工确认、责任主体划分",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": true
+    },
+    {
+      "seq": "44",
+      "clause": "S",
+      "module": "补充项",
+      "item": "S5 模型治理：版本号、回归用例、回滚开关、变更记录",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": true
+    },
+    {
+      "seq": "45",
+      "clause": "S",
+      "module": "补充项",
+      "item": "S6 价值验证：基线冻结、四类验收指标、标准交付包",
+      "dimension": "综合",
+      "score": "",
+      "weight": 2.0,
+      "supplement": true
+    }
+  ]
+}

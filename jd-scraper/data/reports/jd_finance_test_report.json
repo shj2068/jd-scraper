@@ -1,5 +1,5 @@
 {
-  "test_time": "2026-10-25T23:21:33.211320",
+  "test_time": "2026-10-26T00:51:14.051106",
   "traffic_analysis": {
     "total_requests": 2,
     "suspicious_params": 12,
@@ -36,7 +36,7 @@
             {
               "url": "https://ms.jr.jd.com/gw/generic/zj/h5/m/latest/creditLimit",
               "method": "POST",
-              "timestamp": 1792941691.3102605,
+              "timestamp": 1792947070.7383347,
               "suspicious_params": [
                 {
                   "name": "appKey",
@@ -340,7 +340,7 @@
             {
               "url": "https://ms.jr.jd.com/gw/generic/zj/h5/m/latest/interestRate",
               "method": "POST",
-              "timestamp": 1792941691.3102605,
+              "timestamp": 1792947070.7383347,
               "suspicious_params": [
                 {
                   "name": "appKey",
@@ -1087,7 +1087,7 @@
             }
           ],
           "report": {
-            "generated_at": "2026-10-25T23:21:32.558333",
+            "generated_at": "2026-10-26T00:51:12.941270",
             "summary": {
               "total_requests": 2,
               "total_suspicious_params": 12,
@@ -1216,12 +1216,12 @@
           }
         },
         "error": null,
-        "duration": 0.0011475086212158203,
+        "duration": 0.001007080078125,
         "metadata": {
           "attempt": 1,
           "execution_count": 1
         },
-        "timestamp": "2026-10-25T23:21:32.558333"
+        "timestamp": "2026-10-26T00:51:12.941270"
       }
     },
     "crypto-analyzer": {
@@ -1445,12 +1445,12 @@
           }
         },
         "error": null,
-        "duration": 0.0008637905120849609,
+        "duration": 0.0,
         "metadata": {
           "attempt": 1,
           "execution_count": 1
         },
-        "timestamp": "2026-10-25T23:21:32.559197"
+        "timestamp": "2026-10-26T00:51:12.941270"
       }
     },
     "dynamic-verifier": {
@@ -1485,14 +1485,14 @@
               "Origin": "https://m.jd.com",
               "Cookie": "pin=test_pin"
             },
-            "body": "appKey=test_app_key&clientVersion=10.5.0&client=android&ts=1792941692904&uuid=b2e3eb82-2e4c-4921-a782-ca1059e6584a&sign=e2485a3748f1d6a4bed1b1c99e179c7c",
+            "body": "appKey=test_app_key&clientVersion=10.5.0&client=android&ts=1792947073496&uuid=ef229e18-9f71-4633-9d63-6e57823c711a&sign=1cd361311e4e564ec9b2b2c8c6c9de33",
             "params": {
               "appKey": "test_app_key",
               "clientVersion": "10.5.0",
               "client": "android",
-              "ts": "1792941692904",
-              "uuid": "b2e3eb82-2e4c-4921-a782-ca1059e6584a",
-              "sign": "e2485a3748f1d6a4bed1b1c99e179c7c"
+              "ts": "1792947073496",
+              "uuid": "ef229e18-9f71-4633-9d63-6e57823c711a",
+              "sign": "1cd361311e4e564ec9b2b2c8c6c9de33"
             }
           },
           "response": {
@@ -1500,15 +1500,15 @@
             "error": "HTTP 404",
             "message": "Request failed"
           },
-          "timestamp": "2026-10-25T23:21:33.211320"
+          "timestamp": "2026-10-26T00:51:14.051106"
         },
         "error": null,
-        "duration": 0.3068227767944336,
+        "duration": 0.5550487041473389,
         "metadata": {
           "attempt": 1,
           "execution_count": 2
         },
-        "timestamp": "2026-10-25T23:21:33.211320"
+        "timestamp": "2026-10-26T00:51:14.051106"
       }
     }
   }

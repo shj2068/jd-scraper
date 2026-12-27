@@ -1,0 +1,95 @@
+{
+  "source": "湾测_激光焊接熔深在线监测系统_26410701.pdf",
+  "series": [
+    {
+      "model": "RS-T8012",
+      "type": "OCT 探头",
+      "z_range_mm": 12.0,
+      "z_resolution_um": 12.0,
+      "sample_rate_max_khz": 250.0,
+      "reference_wavelength_nm": [
+        800,
+        900
+      ],
+      "laser_power_supported_w": [
+        50,
+        10000
+      ],
+      "communication": [
+        "TCP/IP",
+        "IO"
+      ],
+      "ip": "IP50",
+      "functions": [
+        "焊前轮廓定位",
+        "离焦量测量",
+        "焊中熔深测量",
+        "焊后表面轮廓测量"
+      ]
+    },
+    {
+      "model": "RS-T8008",
+      "type": "OCT 探头",
+      "z_range_mm": 8.0,
+      "z_resolution_um": 8.0,
+      "sample_rate_max_khz": 250.0,
+      "reference_wavelength_nm": [
+        800,
+        900
+      ],
+      "laser_power_supported_w": [
+        50,
+        10000
+      ],
+      "communication": [
+        "TCP/IP",
+        "IO"
+      ],
+      "ip": "IP50"
+    },
+    {
+      "model": "RS-T8004",
+      "type": "OCT 探头",
+      "z_range_mm": 4.0,
+      "z_resolution_um": 4.0,
+      "sample_rate_max_khz": 250.0,
+      "reference_wavelength_nm": [
+        800,
+        900
+      ],
+      "laser_power_supported_w": [
+        50,
+        10000
+      ],
+      "communication": [
+        "TCP/IP",
+        "IO"
+      ],
+      "ip": "IP50"
+    },
+    {
+      "model": "RS-C1020",
+      "type": "多光谱传感器",
+      "sample_rate_max_khz": 200.0,
+      "spectral_range_nm": [
+        350,
+        1800
+      ],
+      "laser_wavelength_compat_nm": "1070±20",
+      "feedback_latency": "百毫秒内",
+      "seam_capacity": 240
+    },
+    {
+      "model": "RS-C1080",
+      "type": "多光谱传感器",
+      "sample_rate_max_khz": 800.0,
+      "spectral_range_nm": [
+        350,
+        1800
+      ],
+      "laser_wavelength_compat_nm": "1070±20",
+      "feedback_latency": "百毫秒内",
+      "seam_capacity": 240
+    }
+  ]
+}

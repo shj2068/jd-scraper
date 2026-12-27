@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WONSOR-MAS · 焊接质量智能体控制台</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">WM</div>
+      <div class="brand-text">
+        <h1>WONSOR-MAS <span class="brand-sub">焊接质量多智能体控制台</span></h1>
+        <p class="brand-caption">交互对象与人工关口 · 工艺工程师 / 当班确认 / 质量 / 管理层 · 所有人工动作经审批、门禁与审计链</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="status-pills">
+        <span id="conn-pill" class="pill pill-warn" title="实时连接状态">连接中…</span>
+        <span class="pill pill-muted" title="虚拟时钟">T+ <span id="clock-value" class="mono">--</span></span>
+        <span class="pill pill-muted" title="状态修订号">rev <span id="rev-value" class="mono">-</span></span>
+        <span id="audit-pill" class="pill pill-ok" title="审计哈希链完整性">审计链 校验中</span>
+      </div>
+      <div class="topbar-controls">
+        <label class="ctrl-inline" title="当前权限等级（L0-L4）">
+          <span>权限等级</span>
+          <select id="level-select"></select>
+        </label>
+        <label class="ctrl-check" title="开启后 NG 直接推进 8D/抽检，不进入人工关口">
+          <input type="checkbox" id="auto-confirm-toggle">
+          <span>自动确认</span>
+        </label>
+        <span id="sim-status" class="pill pill-muted">模拟停止</span>
+        <label class="ctrl-inline ctrl-interval" title="模拟产线节拍（毫秒）">
+          <span>节拍</span>
+          <input type="number" id="sim-interval" value="1000" min="10" step="10"> ms
+        </label>
+        <button id="sim-start" class="btn btn-small" type="button">启动模拟</button>
+        <button id="sim-stop" class="btn btn-small" type="button">停止</button>
+        <button id="sim-step" class="btn btn-small primary" type="button">单步采集</button>
+      </div>
+      <p id="level-semantics" class="level-semantics">--</p>
+    </div>
+  </header>
+
+  <main class="page">
+    <div id="fatal-banner" class="banner banner-error" hidden></div>
+
+    <section id="freeze-banner" class="banner banner-freeze" hidden>
+      <div class="freeze-head">
+        <div>
+          <strong>红线冻结已生效</strong>
+          <span id="freeze-reason" class="mono"></span>
+        </div>
+        <span class="badge badge-bad">产线写入已熔断</span>
+      </div>
+      <pre id="freeze-evidence" class="code-block"></pre>
+      <form id="freeze-form" class="inline-form">
+        <label>复位签认人 <input id="freeze-approver" type="text" placeholder="例如：值班工艺工程师" autocomplete="off"></label>
+        <label>复位说明 <input id="freeze-note" type="text" placeholder="复核结论 / 依据" autocomplete="off"></label>
+        <button id="freeze-reset-btn" class="btn danger" type="button">人工复位</button>
+      </form>
+    </section>
+
+    <section id="kpi-strip" class="kpi-strip" aria-label="关键指标"></section>
+
+    <div class="workspace">
+      <div class="col col-left">
+        <section class="panel" id="panel-chart">
+          <div class="panel-head">
+            <div>
+              <h2>焊缝穿透趋势</h2>
+              <p class="panel-sub" id="chart-meta">工艺窗口 --</p>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><i class="dot dot-ok"></i>合格</span>
+              <span class="legend-item"><i class="dot dot-bad"></i>不合格</span>
+              <span class="legend-item"><i class="dot dot-warn"></i>存疑</span>
+              <span class="legend-item"><i class="dot dot-band"></i>工艺窗口</span>
+            </div>
+          </div>
+          <div id="penetration-chart" class="chart-wrap"></div>
+        </section>
+
+        <section class="panel" id="panel-seams">
+          <div class="panel-head">
+            <div>
+              <h2>焊缝判定明细</h2>
+              <p class="panel-sub">最新 <span id="seam-count">0</span> 条 · 档案累计 <span id="archive-count">0</span> 条</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>焊缝</th>
+                  <th>熔深 mm</th>
+                  <th>判定</th>
+                  <th>结果</th>
+                  <th>原因 / 归因</th>
+                  <th>模型</th>
+                  <th>路径</th>
+                </tr>
+              </thead>
+              <tbody id="seam-table-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-plant">
+          <div class="panel-head">
+            <div>
+              <h2>产线参数与红线守护</h2>
+              <p class="panel-sub">单一写者 SA-04 · 未持双签令牌仅生成建议，不直接写产线</p>
+            </div>
+            <span id="serving-pill" class="badge badge-ok">产线在线</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <h3 class="sub-title">当前参数 vs 基线</h3>
+              <div id="plant-params" class="kv-list"></div>
+              <h3 class="sub-title">最近写日志</h3>
+              <div id="plant-write-log" class="stack-list"></div>
+            </div>
+            <div>
+              <h3 class="sub-title">红线 R-1 / R-2 / R-3</h3>
+              <div id="r1-note" class="note-box"></div>
+              <div id="r2-gauge" class="gauge-box"></div>
+              <div id="r3-gauge" class="gauge-box"></div>
+              <h3 class="sub-title">双签参数授权令牌</h3>
+              <div class="mini-form">
+                <label>等级
+                  <select id="token-level">
+                    <option value="L2">L2（当班确认 + 工艺工程师）</option>
+                    <option value="L3">L3（工艺 + 生产）</option>
+                  </select>
+                </label>
+                <div id="token-signers" class="check-row"></div>
+                <div class="form-row">
+                  <label>TTL ms <input id="token-ttl" type="number" value="600000" min="1" step="1000"></label>
+                  <label class="grow">说明 <input id="token-note" type="text" placeholder="例如：HMI 双签预授权" autocomplete="off"></label>
+                </div>
+                <label>允许增量 JSON <input id="token-changes" type="text" value='{"power_kw":0.1,"speed_m_per_min":0.1}' autocomplete="off"></label>
+                <button id="token-grant-btn" class="btn primary" type="button">双签签发令牌</button>
+              </div>
+              <div id="token-list" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-pending">
+          <div class="panel-head">
+            <div>
+              <h2>人工关口 · 待确认队列</h2>
+              <p class="panel-sub">PENDING_HUMAN 的 8D 闭环任务：确认后继续 SA-05 抽检加严排程，并写入审计链</p>
+            </div>
+            <span id="pending-count" class="badge badge-muted">0 项</span>
+          </div>
+          <div id="pending-list" class="stack-list"></div>
+          <h3 class="sub-title">待审批参数建议（param.suggest）</h3>
+          <div id="suggestion-list" class="stack-list"></div>
+        </section>
+      </div>
+
+      <div class="col col-right">
+        <section class="panel" id="panel-agents">
+          <div class="panel-head">
+            <div>
+              <h2>八个子智能体工位</h2>
+              <p class="panel-sub">启用 / 停用控制降级路径；离线专用子体只读现役版本</p>
+            </div>
+          </div>
+          <div id="agent-grid" class="agent-grid"></div>
+        </section>
+
+        <section class="panel" id="panel-qa">
+          <div class="panel-head">
+            <div>
+              <h2>工艺知识问答</h2>
+              <p class="panel-sub">检索增强回答：有依据才确定，无依据明确不确定并返回空引用</p>
+            </div>
+          </div>
+          <form id="qa-form" class="inline-form">
+            <input id="qa-input" type="text" placeholder="例如：未熔透 熔深不足" autocomplete="off">
+            <input id="qa-requester" type="text" value="operator" class="short-input" title="提问人" autocomplete="off">
+            <button class="btn primary" type="submit">提问</button>
+          </form>
+          <div class="chip-row">
+            <button class="chip" type="button" data-qa-preset="未熔透 熔深不足">未熔透 熔深不足</button>
+            <button class="chip" type="button" data-qa-preset="气孔 表面">气孔 表面</button>
+            <button class="chip" type="button" data-qa-preset="飞溅 参数">飞溅 参数</button>
+            <button class="chip" type="button" data-qa-preset="外星人焊接">外星人焊接（无依据）</button>
+          </div>
+          <div id="qa-answers" class="stack-list"></div>
+        </section>
+
+        <section class="panel" id="panel-triggers">
+          <div class="panel-head">
+            <div>
+              <h2>观测提交与治理触发</h2>
+              <p class="panel-sub">观测经完整编排链路判定；漂移与标定进入 SA-06/质量闭环</p>
+            </div>
+          </div>
+          <h3 class="sub-title">提交焊缝观测</h3>
+          <div class="mini-form">
+            <div class="form-row">
+              <label class="grow">焊缝编号（留空自动生成） <input id="obs-seam-id" type="text" placeholder="例如：HMI-OK-1" autocomplete="off"></label>
+              <label>Keyhole 均值 mm <input id="obs-mean" type="number" value="1.20" step="0.01" min="0.01"></label>
+            </div>
+            <div class="form-row">
+              <label>标准差 mm <input id="obs-std" type="number" value="0.04" step="0.01" min="0"></label>
+              <label>信号丢失率 <input id="obs-loss" type="number" value="0" step="0.05" min="0" max="1"></label>
+              <label class="ctrl-check"><input id="obs-use-token" type="checkbox" checked><span>使用有效令牌</span></label>
+            </div>
+            <div class="button-row">
+              <button id="obs-submit-btn" class="btn primary" type="button">提交观测</button>
+              <button class="btn btn-small" type="button" data-obs-quick="ok">合格 1.20</button>
+              <button class="btn btn-small" type="button" data-obs-quick="edge">边缘 1.60</button>
+              <button class="btn btn-small" type="button" data-obs-quick="ng">未熔透 0.85</button>
+              <button class="btn btn-small" type="button" data-obs-quick="lost">信号丢失 1.20 / 0.7</button>
+            </div>
+          </div>
+
+          <h3 class="sub-title">漂移告警（drift.alert）</h3>
+          <div class="mini-form">
+            <label>指标 JSON <input id="drift-metrics" type="text" value='{"reject_rate":0.45}' autocomplete="off"></label>
+            <div class="button-row">
+              <button id="drift-submit-btn" class="btn primary" type="button">触发漂移告警</button>
+              <button class="btn btn-small" type="button" data-drift-preset='{"reject_rate":0.45}'>高严重度 0.45</button>
+              <button class="btn btn-small" type="button" data-drift-preset='{"reject_rate":0.12}'>低严重度 0.12</button>
+              <button class="btn btn-small" type="button" data-drift-preset='{"mae_mm":0.14}'>MAE 漂移 0.14</button>
+            </div>
+          </div>
+          <div id="drift-history" class="stack-list compact-list"></div>
+
+          <h3 class="sub-title">标定提交（calibration.done）</h3>
+          <div class="mini-form">
+            <div class="form-row">
+              <label>MAE mm <input id="cal-mae" type="number" value="0.08" step="0.01" min="0"></label>
+              <label>一致率 <input id="cal-agreement" type="number" value="0.94" step="0.01" min="0" max="1"></label>
+              <label>样本数 <input id="cal-samples" type="number" value="320" step="10" min="1"></label>
+              <label>版本（留空自动） <input id="cal-version" type="text" placeholder="M-HMI-GOOD" autocomplete="off"></label>
+            </div>
+            <div class="button-row">
+              <button id="cal-submit-btn" class="btn primary" type="button">提交标定</button>
+              <button class="btn btn-small" type="button" data-cal-preset="good">优秀样本（进入灰度）</button>
+              <button class="btn btn-small" type="button" data-cal-preset="bad">劣质样本（维持现役）</button>
+            </div>
+          </div>
+          <div id="cal-history" class="stack-list compact-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="panel" id="panel-evolution">
+      <div class="panel-head">
+        <div>
+          <h2>自进化闭环（离线影子评估 · 双签转正 · 自动回滚）</h2>
+          <p class="panel-sub">默认不自动转正；反馈达阈值可触发影子候选；守护熔断自动回滚并写入审计</p>
+        </div>
+        <div class="panel-head-actions">
+          <span id="evo-enabled-pill" class="badge badge-muted">自进化状态</span>
+          <label class="ctrl-check" title="关闭后仅手动 tick 生成候选">
+            <input type="checkbox" id="evo-auto-trigger-toggle">
+            <span>自动触发</span>
+          </label>
+        </div>
+      </div>
+      <div id="evo-disabled-note" class="banner banner-warn" hidden>自进化未启用（evolution_enabled=False）：仅可查看状态，相关动作会被拒绝。</div>
+      <div class="evo-controls">
+        <button id="evo-feedback-btn" class="btn primary" type="button">注入 30 条问答反馈</button>
+        <button id="evo-tick-btn" class="btn" type="button">触发候选评估（全部槽位）</button>
+        <button id="evo-guard-btn" class="btn warning" type="button">注入守护指标（主指标下降 0.05）</button>
+        <span class="evo-stats">
+          反馈 <strong id="evo-feedback-count" class="mono">0</strong> ·
+          候选 <strong id="evo-candidates-total" class="mono">0</strong> ·
+          持久化 <strong id="evo-persistence" class="mono">内存</strong>
+        </span>
+      </div>
+      <div class="grid-2 evolve-grid">
+        <div>
+          <h3 class="sub-title">槽位与自动触发水位</h3>
+          <div class="table-wrap tall-table">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>槽位</th>
+                  <th>风险</th>
+                  <th>现役版本</th>
+                  <th>反馈 / 阈值</th>
+                  <th>就绪</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="evo-slots-body"></tbody>
+            </table>
+          </div>
+          <h3 class="sub-title">反馈水位</h3>
+          <div id="evo-watermarks" class="kv-list dense"></div>
+          <h3 class="sub-title">手动回滚（需签认人）</h3>
+          <div class="mini-form">
+            <div class="form-row">
+              <label class="grow">槽位 <select id="evo-rollback-slot"></select></label>
+              <label>签认人 <input id="evo-rollback-approver" type="text" placeholder="例如：工艺经理" autocomplete="off"></label>
+              <label>原因 <input id="evo-rollback-reason" type="text" value="hmi_manual_rollback" autocomplete="off"></label>
+            </div>
+            <button id="evo-rollback-btn" class="btn danger" type="button">回滚所选槽位</button>
+          </div>
+        </div>
+        <div>
+          <h3 class="sub-title">候选队列</h3>
+          <div class="signer-bar">
+            <span>转正双签：</span>
+            <label class="ctrl-check"><input type="checkbox" class="evo-signer" value="process"><span>process</span></label>
+            <label class="ctrl-check"><input type="checkbox" class="evo-signer" value="production"><span>production</span></label>
+            <span class="hint">未勾选双签点“转正申请”仅进入人工队列；双签不完整将被拒绝</span>
+          </div>
+          <div id="evo-candidates" class="stack-list"></div>
+          <h3 class="sub-title">人工转正队列</h3>
+          <div id="evo-manual-queue" class="stack-list compact-list"></div>
+          <h3 class="sub-title">最近进化事件 / 反馈</h3>
+          <div id="evo-events" class="stack-list compact-list"></div>
+          <div id="evo-feedback-recent" class="stack-list compact-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-records">
+      <div class="panel-head">
+        <div>
+          <h2>治理记录与可观测性</h2>
+          <p class="panel-sub">只读视图：审计哈希链、任务轨迹、总线消息、门禁与冻结记录</p>
+        </div>
+        <div class="tabs" role="tablist">
+          <button class="tab active" type="button" data-tab="audit">审计链</button>
+          <button class="tab" type="button" data-tab="tasks">任务</button>
+          <button class="tab" type="button" data-tab="messages">总线消息</button>
+          <button class="tab" type="button" data-tab="gates">门禁与冻结</button>
+        </div>
+      </div>
+      <div class="tab-panel" data-tab-panel="audit">
+        <div class="inline-form">
+          <input id="audit-filter" type="text" placeholder="按 actor / action / trace / detail 过滤审计记录…" autocomplete="off">
+          <span id="audit-integrity-badge" class="badge badge-ok">完整性校验</span>
+          <button id="audit-clear-btn" class="btn btn-small" type="button">清空过滤</button>
+        </div>
+        <div class="table-wrap tall-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>seq</th>
+                <th>时间 ms</th>
+                <th>actor</th>
+                <th>action</th>
+                <th>trace</th>
+                <th>hash</th>
+                <th>detail</th>
+              </tr>
+            </thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="tab-panel" data-tab-panel="tasks" hidden>
+        <div class="table-wrap tall-table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>task_id</th>
+                <th>事件</th>
+                <th>类型</th>
+                <th>状态</th>
+                <th>焊缝</th>
+                <th>结果</th>
+                <th>路径</th>
+                <th>降级</th>
+              </tr>
+            </thead>
+            <tbody id="tasks-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="tab-panel" data-tab-panel="messages" hidden>
+        <div id="messages-list" class="stack-list tall-list"></div>
+      </div>
+      <div class="tab-panel" data-tab-panel="gates" hidden>
+        <div class="grid-2">
+          <div>
+            <h3 class="sub-title">最近门禁决策</h3>
+            <div id="gate-list" class="stack-list tall-list"></div>
+          </div>
+          <div>
+            <h3 class="sub-title">否决与冻结记录</h3>
+            <div id="veto-list" class="stack-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
