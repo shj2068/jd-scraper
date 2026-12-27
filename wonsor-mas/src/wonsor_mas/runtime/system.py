@@ -191,6 +191,11 @@ class MASSystem:
         self.world.guardian.manual_reset(approver, note)
         self.agents["SA-04"].apply_manual_reset()
 
+    def confirm_pending_task(self, task_id: str, *, approver: str = "",
+                             note: str = "") -> TaskRecord:
+        """人工确认 PENDING_HUMAN 的 8D 闭环任务，继续 SA-05 抽检加严排程。"""
+        return self.orchestrator.confirm_pending(task_id, approver=approver, note=note)
+
     def invalidate_surfaces(self, reason: str = "material_change") -> None:
         self.world.surfaces.invalidate(reason)
 

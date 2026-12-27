@@ -11,13 +11,18 @@
 ```bash
 cd D:/tongyi/wonsor-mas
 
-# 1) 全量集成测试（179 个用例，约 6.5 秒）
+# 1) 全量集成测试（207 个用例，约 8 秒）
 PYTHONIOENCODING=utf-8 /d/py3.11/python -m pytest -q
 
 # 2) 端到端演示（五类事件 / 三条红线 / 合规资产 / 实时自我进化）
 PYTHONIOENCODING=utf-8 /d/py3.11/python scripts/run_demo.py
 
-# 3) 从上传的 xlsx 重新生成 data/*.json（可选）
+# 3) 启动人机交互实时控制台（HMI，浏览器访问 http://127.0.0.1:8765）
+PYTHONIOENCODING=utf-8 /d/py3.11/python scripts/run_hmi.py --open
+#    可选参数：--host 127.0.0.1 --port 8765 --level L2 --interval 1000
+#              --no-sim --no-evolution --auto-confirm --evolution-dir var/evolution
+
+# 4) 从上传的 xlsx 重新生成 data/*.json（可选）
 PYTHONIOENCODING=utf-8 /d/py3.11/python scripts/import_source_data.py "D:/九通产品/新建文件夹"
 ```
 
@@ -39,11 +44,12 @@ wonsor-mas/
 │   ├── orchestrator/    # 编排器（确定性 DAG 路由、预算中止、冲突仲裁、降级）
 │   ├── runtime/         # 运行时世界装配、产线替身、观测工厂、引导数据、MASSystem 门面
 │   ├── evolution/       # 实时自我进化：独立版本注册表、反馈账本、自动触发、守卫、影子评估、离线预算、持久化
+│   ├── hmi/             # 人机交互实时控制台：状态快照、会话控制、HTTP/SSE 服务与前端静态资源
 │   └── compliance/      # P0 数据接入清单、RFI 裁定记录、GB/Z 195 自查打分
-├── tests/               # 19 个测试文件（11 个基线 + 8 个进化），179 个集成/单元用例
-├── scripts/             # import_source_data.py（数据导入）、run_demo.py（端到端演示）
+├── tests/               # 21 个测试文件（11 个基线 + 9 个进化 + 1 个 HMI），207 个集成/单元用例
+├── scripts/             # import_source_data.py（数据导入）、run_demo.py（端到端演示）、run_hmi.py（HMI 启动）
 ├── data/                # 由上传 xlsx/pdf 抽取的结构化数据资产
-├── docs/                # 解析纪要、架构说明书、落地设计、契约规范、测试报告、合规说明、自进化设计
+├── docs/                # 解析纪要、架构说明书、落地设计、契约规范、测试报告、合规说明、自进化设计、HMI 设计
 └── reports/             # 集成测试详细报告
 ```
 
@@ -75,7 +81,7 @@ wonsor-mas/
 | `calibration.done` | 样本入库与复评 | SA-05 → SA-08 → SA-02 | 新版本进灰度或维持现役 |
 | `knowledge.query` | 知识问答 | SA-06（必要时 SA-03 供证据） | 带出处回答，无出处即“不确定” |
 
-## 测试覆盖（179 passed）
+## 测试覆盖（207 passed）
 
 | 测试文件 | 用例 | 覆盖重点 |
 |----------|------|----------|
@@ -98,15 +104,27 @@ wonsor-mas/
 | `tests/test_evolution_promote_rollback.py` | 10 | 无令牌人工队列、令牌/双签转正、仅 A 类可自动转正、手动/指标恶化/高漂移/模型 bundle 联动回滚 |
 | `tests/test_evolution_persistence.py` | 5 | 内存模式、JSONL 哈希链、原子快照、删快照重放恢复、篡改检测与不覆盖、禁用忽略目录 |
 | `tests/test_evolution_auto_trigger.py` | 9 | 提示词 30/策略 100 阈值自动触发候选与影子评估、开关与运行期切换、异常隔离审计、不占产线六档预算、转正规则与水位持久化/重放去重 |
-| **合计** | **179** | 全量通过（`reports/integration_test_report.txt`） |
+| `tests/test_evolution_slot_expansion.py` | 15 | 新增 4 个 B 类策略槽（SA-01 信号丢失拒判比、SA-04 候选池大小、SA-05 探索配额、SA-06 引用 top-k）的 schema/默认值/守卫/提议器步长、禁用默认行为、非法值回退、策略覆盖与任务证据关联、四类影子探针通过与拒绝、自动触发与双签转正 |
+| `tests/test_hmi.py` | 13 | HMI 状态快照与 JSON 安全、人工待确认 8D 确认、参数令牌双签与撤销、红线冻结/复位、知识问答、漂移与标定、自进化反馈→转正→回滚→自动触发/守卫、等级与子体开关、参数校验与重复焊缝保护、模拟线程生命周期、HTTP 静态资源/命令/SSE 流、纯函数 `build_state` |
+| **合计** | **207** | 全量通过（`reports/integration_test_report.txt`） |
 
 ## 实时自我进化（阶段 1）
 
-- 4 个提示词槽（A 类）与 3 个低风险策略槽（B 类：SA-08 拒判率/置信度下降阈值、SA-04 验证容差）；红线、权限、门控、预算、契约、结论四要素等安全内核永久不可变。
+- 4 个提示词槽（A 类）与 7 个低风险策略槽（B 类：SA-08 拒判率/置信度下降阈值、SA-04 验证容差与候选池大小、SA-01 信号丢失拒判比、SA-05 探索配额、SA-06 知识问答引用 top-k；新增 4 槽均为 B 类，影子评估通过后仅双签/令牌人工转正、不自动转正）；红线、权限、门控、预算、契约、结论四要素等安全内核永久不可变。
+- 反馈账本在任务摘要中合并轻量任务证据（SA-01/04/05/06 的质量标记、候选与门控、探索排程、引用条数），不新增事件类型、不改变任务结果与持久化形状；`evolution_enabled=False` 时各子体仍使用原常量默认值，生产行为与 V3.0 基线一致。
 - 运行反馈只追加写入反馈账本（编排器任务完成可选回调 + 显式 `record_feedback`）；达阈值（提示词 30 / 策略 100）后默认由可开关的 `auto_trigger=True` 实时自动触发（`set_auto_trigger` 可运行时开关；失败隔离写审计、不影响主任务、不占产线六档预算），离线生成候选并在隔离影子系统回放，用独立离线预算（30 min / 4 次模型调用 / 10%）评估；关闭后仍可手动 `evolution_tick`。
 - `auto_promote=False` 默认：自动触发只推进到候选/影子评估，不自动转正；无有效授权候选进入人工队列；预授权令牌或人工双签后灰度转正；指标恶化、高严重度漂移、守门冻结等触发回滚优先。
 - 持久化默认内存模式；`MASSystem(evolution_dir="var/evolution")` 启用 JSONL 哈希链（含 `auto_trigger.done` 水位事件）+ 原子快照 + 候选报告；`evolution_enabled=False` 时生产行为与 V3.0 基线一致。
 - 详细设计与接口见 [docs/06_实时反馈驱动的自进化设计.md](docs/06_实时反馈驱动的自进化设计.md)。
+
+## 人机交互实时界面（HMI）
+
+- 落位架构层 ①「交互对象与人工关口」：工艺工程师 · 当班确认 · 质量 · 管理层，提供本地回环 HTTP + SSE 实时控制台（默认 `http://127.0.0.1:8765/`，纯 Python 标准库，离线无外部 CDN / 第三方 JS 依赖）。
+- 后端 `src/wonsor_mas/hmi/`：`state.py`（只读 `build_state` 快照与截断清洗）、`session.py`（`HmiSession`：版本号、SSE 订阅、模拟产线线程、白名单动作分发）、`server.py`（`ThreadingHTTPServer`、静态资源白名单、`/api/state`、`/api/stream`、`/api/command`）。
+- 前端 `hmi/ui/`：原生 JS/HTML/CSS 深色工业控制台，展示 8 个子智能体状态、8 项 KPI、熔深趋势 SVG 与工艺窗口、焊缝判定明细、产线参数/写日志/三条红线仪表、参数令牌、人工待确认 8D 与建议队列、知识问答、观测/漂移/标定触发、自进化槽位/候选/人工队列/事件、治理记录（审计/任务/消息/门控/否决）与冻结复位横幅；SSE 断线自动回退轮询。
+- 治理边界：界面所有写操作只经 `/api/command` → `HmiSession.dispatch` 白名单 → 既有受控入口（`confirm_pending_task`、`ApprovalService`、`grant_token`、`manual_reset`、`promote_evolution`、`rollback_evolution` 等），不绕过双签、红线、门控、审计哈希链，不直接写共享记忆或产线；参数令牌 L2 需 `process_engineer` + `shift_confirm` 双签，进化转正需 `process` + `production` 双签，回滚/复位必须填写签认人。
+- 演示模拟：默认启动虚拟产线轮询（节拍可调，仅推进虚拟时钟与生成观测，不代表真实 PLC）；`--no-sim` 关闭、`--auto-confirm` 自动确认 NG 闭环、`--no-evolution` 关闭自进化、`--evolution-dir` 开启持久化，默认 `auto_promote=False`。
+- 详细设计见 [docs/07_人机交互实时界面设计.md](docs/07_人机交互实时界面设计.md)。
 
 ## 三条红线与关键约束的系统落位
 
@@ -126,6 +144,7 @@ wonsor-mas/
 - [docs/01_总体技术架构设计说明书_V3.0.md](docs/01_总体技术架构设计说明书_V3.0.md) — 系统总体技术架构（六层/八体/五记忆/七门控/三红线）
 - [docs/02_多子智能体系统落地设计与代码架构.md](docs/02_多子智能体系统落地设计与代码架构.md) — 代码模块、类职责、关键流程与降级路径
 - [docs/03_契约与接口规范.md](docs/03_契约与接口规范.md) — 消息信封、10 类契约、工具/事件契约、版本兼容
-- [docs/04_集成测试计划与验收报告.md](docs/04_集成测试计划与验收报告.md) — 测试策略、19 个文件 179 用例与验收结论
+- [docs/04_集成测试计划与验收报告.md](docs/04_集成测试计划与验收报告.md) — 测试策略、21 个文件 207 用例与验收结论
 - [docs/05_数据接入与合规工具说明.md](docs/05_数据接入与合规工具说明.md) — P0 数据接入清单、RFI 裁定、GB/Z 195 自查工具使用说明
 - [docs/06_实时反馈驱动的自进化设计.md](docs/06_实时反馈驱动的自进化设计.md) — 自进化槽位、注册表、反馈、实时自动触发、守卫、影子评估、授权转正、回滚与持久化设计
+- [docs/07_人机交互实时界面设计.md](docs/07_人机交互实时界面设计.md) — HMI 架构、状态快照、白名单动作、双签/红线/审计治理边界、SSE 与前端面板设计

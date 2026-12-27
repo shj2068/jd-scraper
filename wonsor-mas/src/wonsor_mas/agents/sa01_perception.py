@@ -47,6 +47,14 @@ class SA01Perception(SubAgent):
     gpu_pct = 0.0
     uses_llm = False
 
+    def _signal_loss_reject_ratio(self) -> float:
+        return float(self.policy_value(
+            "policy:SA-01:signal_loss_reject_ratio",
+            SIGNAL_LOSS_REJECT_RATIO,
+            min_value=0.10,
+            max_value=0.30,
+        ))
+
     def handle(self, task_input: dict[str, Any], ctx: dict[str, Any]) -> AgentResult:
         obs = task_input["observation"]
         seam_id = obs["seam_id"]
@@ -124,9 +132,10 @@ class SA01Perception(SubAgent):
         # 3) 质量标记与传感健康度（心跳是安全输入）
         fault_dict = obs.get("faults") or {}
         loss = float(obs.get("signal_loss_ratio", 0.0) or 0.0)
+        signal_loss_threshold = self._signal_loss_reject_ratio()
         flags: list[str] = []
         penalty = 0.0
-        if loss > SIGNAL_LOSS_REJECT_RATIO:
+        if loss > signal_loss_threshold:
             flags.append("signal_loss")
         if not clock_ok:
             flags.append("clock_skew")
@@ -161,6 +170,13 @@ class SA01Perception(SubAgent):
             "clock_ok": clock_ok,
             "max_channel_offset_ms": max_offset,
         }
+        self.note_task_evidence(ctx, "sa01", {
+            "signal_loss_ratio": loss,
+            "flags": list(flags),
+            "reject": bool(reject),
+            "sensor_health": sensor_health,
+            "threshold": signal_loss_threshold,
+        })
 
         context = {
             "seam_id": seam_id,

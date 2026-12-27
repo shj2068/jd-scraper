@@ -79,7 +79,8 @@ class BoundedMutatorProposer:
         self, spec: SlotSpec, active_content: float, feedback: list[dict], context: dict
     ) -> list[dict]:
         active = float(active_content)
-        step = 0.02
+        default_step = 1.0 if spec.integer else 0.02
+        step = default_step
         # 反馈可显式建议调整方向/步长（仍受 guard 边界与幅度约束）
         for rec in reversed(feedback):
             value = rec.get("value")
@@ -93,18 +94,16 @@ class BoundedMutatorProposer:
         max_step = spec.max_delta if spec.max_delta is not None else abs(step)
         step = max(-max_step, min(max_step, step))
         if abs(step) < 1e-12:
-            step = min(0.02, max_step)
+            step = min(default_step, max_step)
         candidates = [active + step, active - step]
         min_v = spec.min_value if spec.min_value is not None else float("-inf")
         max_v = spec.max_value if spec.max_value is not None else float("inf")
         chosen = None
         for cand in candidates:
+            if spec.integer:
+                cand = float(round(cand))
             cand = round(min(max_v, max(min_v, cand)), 6)
             if abs(cand - active) > 1e-12 and abs(cand - active) <= max_step + 1e-12:
-                if spec.integer and not float(cand).is_integer():
-                    cand = float(round(cand))
-                if abs(cand - active) <= 1e-12:
-                    continue
                 chosen = cand
                 break
         if chosen is None:

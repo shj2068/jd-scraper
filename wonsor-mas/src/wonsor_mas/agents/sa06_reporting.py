@@ -13,6 +13,8 @@ from ..core.errors import ConclusionOverrideError, DuplicateRecordError
 from ..core.ids import new_evidence_id
 from .base import AgentResult, SubAgent
 
+KNOWLEDGE_CITATION_TOP_K = 3
+
 
 class SA06Reporting(SubAgent):
     agent_id = "SA-06"
@@ -22,6 +24,15 @@ class SA06Reporting(SubAgent):
     gpu_pct = 10.0
     uses_llm = True
 
+    def _citation_top_k(self) -> int:
+        return int(self.policy_value(
+            "policy:SA-06:knowledge_citation_top_k",
+            KNOWLEDGE_CITATION_TOP_K,
+            min_value=1,
+            max_value=5,
+            integer=True,
+        ))
+
     # ------------------------------------------------------------------ 分发
     def handle(self, task_input: dict[str, Any], ctx: dict[str, Any]) -> AgentResult:
         kind = task_input.get("kind")
@@ -29,10 +40,22 @@ class SA06Reporting(SubAgent):
         trace_key = ctx.get("trace_key", "")
         task_id = ctx.get("task_id")
         if kind == "qa":
-            return self.knowledge_qa(
+            res = self.knowledge_qa(
                 task_input["query"], task_input.get("requester", "operator"),
                 budget=budget, trace_key=trace_key, task_id=task_id,
             )
+            citations = list(res.outputs.get("citations") or [])
+            library_count = sum(
+                1 for c in citations
+                if isinstance(c, dict) and c.get("source") == "failure_mode_library"
+            )
+            self.note_task_evidence(ctx, "sa06", {
+                "top_k": self._citation_top_k(),
+                "citation_count": len(citations),
+                "library_citation_count": library_count,
+                "certain": bool(res.outputs.get("certain")),
+            })
+            return res
         if kind == "finalize_8d":
             return self.finalize_8d(
                 task_input["attribution"], seam_id=task_input["seam_id"],
@@ -182,7 +205,8 @@ class SA06Reporting(SubAgent):
             )
 
         citations: list[dict[str, Any]] = []
-        for h in hits[:3]:
+        top_k = self._citation_top_k()
+        for h in hits[:top_k]:
             citations.append({
                 "source": "failure_mode_library",
                 "mode_code": h.get("mode_code"),

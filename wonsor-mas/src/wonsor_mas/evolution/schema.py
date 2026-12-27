@@ -1,6 +1,6 @@
 """自进化槽位定义、基础版本与公共数据结构。
 
-阶段 1 范围：4 个提示词槽（A 类，自动转正仅需预授权+灰度达标）与 3 个低风险
+阶段范围：4 个提示词槽（A 类，自动转正仅需预授权+灰度达标）与 7 个低风险
 策略槽（B 类，必须双签）。安全内核（红线/权限/门控/预算/契约/结论四要素等）
 不在槽位注册表中，属于永久不可变（C 类）区域。
 """
@@ -240,6 +240,60 @@ POLICY_SLOT_DEFAULTS: tuple[SlotSpec, ...] = (
         min_value=0.10,
         max_value=0.30,
         max_delta=0.05,
+    ),
+    SlotSpec(
+        slot_id="policy:SA-01:signal_loss_reject_ratio",
+        kind="policy",
+        agent="SA-01",
+        name="signal_loss_reject_ratio",
+        risk_class="B",
+        default_content=0.20,
+        description="SA-01 信号丢失拒判比例阈值（超出即标记 signal_loss 并拒判转人工）",
+        feedback_task_keys=("anomaly", "weld"),
+        min_value=0.10,
+        max_value=0.30,
+        max_delta=0.05,
+    ),
+    SlotSpec(
+        slot_id="policy:SA-04:candidate_pool_size",
+        kind="policy",
+        agent="SA-04",
+        name="candidate_pool_size",
+        risk_class="B",
+        default_content=5,
+        description="SA-04 调参候选池大小（候选生成/排序与门控循环截断上限 ≤5）",
+        feedback_task_keys=("anomaly", "weld"),
+        min_value=1,
+        max_value=5,
+        max_delta=1,
+        integer=True,
+    ),
+    SlotSpec(
+        slot_id="policy:SA-05:exploration_quota",
+        kind="policy",
+        agent="SA-05",
+        name="exploration_quota",
+        risk_class="B",
+        default_content=0.15,
+        description="SA-05 探索试验配额（永久硬顶 15%，不得突破）",
+        feedback_task_keys=("calibration",),
+        min_value=0.05,
+        max_value=0.15,
+        max_delta=0.05,
+    ),
+    SlotSpec(
+        slot_id="policy:SA-06:knowledge_citation_top_k",
+        kind="policy",
+        agent="SA-06",
+        name="knowledge_citation_top_k",
+        risk_class="B",
+        default_content=3,
+        description="SA-06 知识问答失效模式库引用条数 top-k（1–5）",
+        feedback_task_keys=("qa",),
+        min_value=1,
+        max_value=5,
+        max_delta=1,
+        integer=True,
     ),
 )
 

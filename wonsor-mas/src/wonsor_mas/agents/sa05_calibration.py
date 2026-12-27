@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from ..core.errors import NoActiveModelError
@@ -20,11 +21,26 @@ EXPLORATION_QUOTA = 0.15
 EXPLORATION_WINDOW_KINDS = ("shift_change", "first_piece", "planned_shutdown")
 
 
+def _normalize_quota(quota: Any) -> float:
+    """安全配额：非法/非有限值回退默认，负值归零，上界永久 ≤15%。"""
+    if quota is None or isinstance(quota, bool):
+        return EXPLORATION_QUOTA
+    try:
+        value = float(quota)
+    except (TypeError, ValueError, OverflowError):
+        return EXPLORATION_QUOTA
+    if not math.isfinite(value):
+        return EXPLORATION_QUOTA
+    return min(EXPLORATION_QUOTA, max(0.0, value))
+
+
 def plan_exploration_windows(available_windows: list[dict[str, Any]], total_tests: int,
-                             focus: dict[str, Any] | None = None) -> dict[str, Any]:
+                             focus: dict[str, Any] | None = None,
+                             quota: Any = None) -> dict[str, Any]:
     """探索试验排程：配额 ≤15%，仅换班/首件/停机前窗口可排，量产高峰排队。"""
     total_tests = max(0, int(total_tests))
-    max_explore = int(total_tests * EXPLORATION_QUOTA + 1e-9)
+    effective = EXPLORATION_QUOTA if quota is None else _normalize_quota(quota)
+    max_explore = int(total_tests * effective + 1e-9)
     remaining = max_explore
     scheduled: list[dict[str, Any]] = []
     queued: list[dict[str, Any]] = []
@@ -51,7 +67,7 @@ def plan_exploration_windows(available_windows: list[dict[str, Any]], total_test
         "queued": queued,
         "exploration_tests": used,
         "exploration_ratio": ratio,
-        "quota": EXPLORATION_QUOTA,
+        "quota": effective,
         "total_tests": total_tests,
         "focus": focus or {},
         "needs_review": True,
@@ -72,6 +88,14 @@ class SA05Calibration(SubAgent):
         self.sampling_plans: list[dict[str, Any]] = []
         self.schedule_plans: list[dict[str, Any]] = []
 
+    def _exploration_quota(self) -> float:
+        return float(self.policy_value(
+            "policy:SA-05:exploration_quota",
+            EXPLORATION_QUOTA,
+            min_value=0.0,
+            max_value=EXPLORATION_QUOTA,
+        ))
+
     # ------------------------------------------------------------------ 分发
     def handle(self, task_input: dict[str, Any], ctx: dict[str, Any]) -> AgentResult:
         kind = task_input.get("kind")
@@ -87,6 +111,15 @@ class SA05Calibration(SubAgent):
                 focus=task_input.get("focus"),
             )
             self.schedule_plans.append(plan)
+            self.note_task_evidence(ctx, "sa05", {
+                "quota": plan["quota"],
+                "exploration_tests": plan["exploration_tests"],
+                "exploration_ratio": plan["exploration_ratio"],
+                "scheduled_count": len(plan["scheduled"]),
+                "window_ids": [w.get("window_id") for w in plan["scheduled"]],
+                "needs_review": bool(plan["needs_review"]),
+                "needs_double_sign": bool(plan["needs_double_sign"]),
+            })
             return AgentResult(outputs={"schedule_plan": plan})
         if kind == "publish_model":
             try:
@@ -130,8 +163,12 @@ class SA05Calibration(SubAgent):
 
     # ------------------------------------------------------------ 探索排程
     def build_plan(self, available_windows: list[dict[str, Any]], total_tests: int,
-                   focus: dict[str, Any] | None = None) -> dict[str, Any]:
-        return plan_exploration_windows(available_windows, total_tests, focus=focus)
+                   focus: dict[str, Any] | None = None,
+                   quota: Any = None) -> dict[str, Any]:
+        effective = self._exploration_quota() if quota is None else quota
+        return plan_exploration_windows(
+            available_windows, total_tests, focus=focus, quota=effective,
+        )
 
     # ------------------------------------------------------------ 标定分层
     def calibration_gaps(self) -> dict[str, Any]:

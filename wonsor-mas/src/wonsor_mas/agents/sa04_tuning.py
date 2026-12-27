@@ -61,6 +61,18 @@ class SA04Tuning(SubAgent):
         self.seam_index_counter = 0
         self.decisions: list[dict[str, Any]] = []
 
+    def _candidate_pool_size(self) -> int:
+        return int(self.policy_value(
+            "policy:SA-04:candidate_pool_size",
+            MAX_CANDIDATES,
+            min_value=1,
+            max_value=MAX_CANDIDATES,
+            integer=True,
+        ))
+
+    def _select_candidates(self, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return list(candidates)[: self._candidate_pool_size()]
+
     # ------------------------------------------------------------------ 主流程
     def handle(self, task_input: dict[str, Any], ctx: dict[str, Any]) -> AgentResult:
         if not (
@@ -172,8 +184,18 @@ class SA04Tuning(SubAgent):
                 surface = None
         rule_degraded = surface is None
 
-        # 6) 候选生成（≤5 组）
-        candidates = self._generate_candidates(params_current, surface, center, lo, hi, weld)
+        # 6) 候选生成（受策略槽位 candidate_pool_size 限制，且永久 ≤5 组）
+        pool_size = self._candidate_pool_size()
+        candidates = self._select_candidates(
+            self._generate_candidates(params_current, surface, center, lo, hi, weld)
+        )
+        self.note_task_evidence(ctx, "sa04", {
+            "candidate_count": len(candidates),
+            "candidate_pool_size": pool_size,
+            "gate_invoked": False,
+            "gate_results": [],
+            "gate_rejections": [],
+        })
         transitions.append("ANALYZE")
         if not candidates:
             return self._result("no_action", "no_candidate", transitions, notes)
@@ -185,9 +207,17 @@ class SA04Tuning(SubAgent):
         chosen: dict[str, Any] | None = None
         queue_option: dict[str, Any] | None = None
         reject_reasons: list[str] = []
+        gate_results: list[dict[str, Any]] = []
         gate_invoked = False
 
-        for cand in candidates[:MAX_CANDIDATES]:
+        def _note_gate() -> None:
+            self.note_task_evidence(ctx, "sa04", {
+                "gate_invoked": gate_invoked,
+                "gate_results": list(gate_results),
+                "gate_rejections": list(reject_reasons),
+            })
+
+        for cand in candidates:
             effective = dict(cand["params"])
             gctx = self._build_gate_ctx(
                 seam_id=seam_id, trace_key=trace_key, level=level, material=material,
@@ -199,21 +229,26 @@ class SA04Tuning(SubAgent):
             gate_invoked = True
             decision = self.world.guardian.evaluate_and_authorize(gctx)
             self.decisions.append({"seam_id": seam_id, "decision": decision.to_dict()})
+            gate_results.append({"decision": decision.decision, "reason": decision.reason})
             entry = {"cand": cand, "params": effective, "decision": decision, "gctx": gctx}
             if decision.freeze_requested:
+                _note_gate()
                 return self._result(
                     "no_action", decision.reason, transitions + ["FREEZE"], notes,
                     extra={"gate_invoked": gate_invoked, "gate_decision": decision.to_dict()},
                 )
             if decision.decision == "APPLY":
                 chosen = entry
+                _note_gate()
                 break
             if decision.decision == "QUEUE":
                 if queue_option is None:
                     queue_option = entry
                 reject_reasons.append(decision.reason)
+                _note_gate()
                 continue
             reject_reasons.append(decision.reason)
+            _note_gate()
 
         common_extra = {"gate_invoked": gate_invoked}
 
@@ -427,7 +462,7 @@ class SA04Tuning(SubAgent):
             if "speed_m_per_min" in p2:
                 p2["speed_m_per_min"] = round(p2["speed_m_per_min"] * (1.0 - 0.01 * direction), 6)
                 rule.append({"params": p2, "offset": {"speed_m_per_min": -0.01 * direction}, "rule_degraded": True})
-            return rule[:2]
+            return self._select_candidates(rule)
 
         scored: list[tuple[tuple, dict[str, Any]]] = []
         for cand in cands:
@@ -444,7 +479,7 @@ class SA04Tuning(SubAgent):
             cand["predicted_std_mm"] = round(float(sd), 6)
             scored.append((score, cand))
         scored.sort(key=lambda x: x[0])
-        return [c for _, c in scored[:MAX_CANDIDATES]]
+        return self._select_candidates([c for _, c in scored])
 
     # ------------------------------------------------------------- 门控构建
     def _pick_tokens(self, task_input: dict[str, Any], seam_id: str, level: str,

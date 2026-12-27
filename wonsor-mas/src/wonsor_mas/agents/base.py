@@ -8,6 +8,7 @@ SA-07 这本能不能放行 / SA-08 数据与模型健康吗。
 """
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,6 +47,52 @@ class SubAgent(ABC):
     @abstractmethod
     def handle(self, task_input: dict[str, Any], ctx: dict[str, Any]) -> AgentResult:
         ...
+
+    def policy_value(self, slot_id: str, default, *, min_value=None, max_value=None,
+                     integer: bool = False):
+        """读取现役策略值；未启用进化、读取失败或非法值时安全回退默认并按需钳制。"""
+        policies = getattr(self.world, "policies", None)
+        if policies is None:
+            return default
+        try:
+            raw = policies.value(slot_id, default)
+        except Exception:  # noqa: BLE001
+            return default
+        if raw is None or isinstance(raw, bool):
+            return default
+        try:
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if not math.isfinite(value):
+            return default
+        if integer:
+            if not value.is_integer():
+                return default
+            ivalue = int(value)
+            if min_value is not None:
+                ivalue = max(int(min_value), ivalue)
+            if max_value is not None:
+                ivalue = min(int(max_value), ivalue)
+            return ivalue
+        if min_value is not None:
+            value = max(float(min_value), value)
+        if max_value is not None:
+            value = min(float(max_value), value)
+        return value
+
+    def note_task_evidence(self, ctx: dict[str, Any] | None, key: str, data: dict[str, Any]) -> None:
+        """向自进化引擎登记本任务的轻量被动证据（仅内存，不进入产线输出）。"""
+        evolution = getattr(self.world, "evolution", None)
+        if evolution is None or not isinstance(ctx, dict) or not key:
+            return
+        task_id = ctx.get("task_id")
+        if not task_id:
+            return
+        try:
+            evolution.note_task_evidence(str(task_id), key, data)
+        except Exception:  # noqa: BLE001
+            pass
 
     def describe(self) -> dict[str, Any]:
         return {

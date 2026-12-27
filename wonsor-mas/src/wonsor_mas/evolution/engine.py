@@ -74,6 +74,7 @@ class EvolutionEngine:
         self.manual_queue: list[dict] = []
         self.offline_budget_overrides: dict[str, Any] = {}
         self.auto_trigger_watermarks: dict[str, int] = {}
+        self._task_evidence: dict[str, dict] = {}
         self._auto_triggering: bool = False
         self.tampered: bool = False
         self._restore()
@@ -222,6 +223,27 @@ class EvolutionEngine:
             if sid:
                 prev = self.auto_trigger_watermarks.get(sid)
                 self.auto_trigger_watermarks[sid] = count if prev is None else max(prev, count)
+
+    # ------------------------------------------------------------------ 任务证据
+    def note_task_evidence(self, task_id: Any, key: str, data: Any) -> None:
+        """登记当前任务执行期间的轻量被动证据（仅内存，随后续任务反馈合并消费）。"""
+        tid = str(task_id or "")
+        if not tid or not key:
+            return
+        bucket = self._task_evidence.setdefault(tid, {})
+        key = str(key)
+        if isinstance(data, dict) and isinstance(bucket.get(key), dict):
+            merged = dict(bucket[key])
+            merged.update(copy.deepcopy(data))
+            bucket[key] = merged
+        else:
+            bucket[key] = copy.deepcopy(data)
+
+    def pop_task_evidence(self, task_id: Any) -> dict:
+        tid = str(task_id or "")
+        if not tid:
+            return {}
+        return self._task_evidence.pop(tid, {})
 
     # ------------------------------------------------------------------ 反馈
     def record_feedback(self, kind: str, **payload: Any) -> dict:
@@ -425,6 +447,9 @@ class EvolutionEngine:
                     attribution.get("category") if isinstance(attribution, dict) else None
                 )
         task_id = getattr(task, "task_id", "") or ""
+        for ev_key, ev_data in self.pop_task_evidence(task_id).items():
+            if isinstance(ev_key, str) and ev_key:
+                value[ev_key] = copy.deepcopy(ev_data)
         # 任务摘要反馈（不带显式 slot_id，由 record_matches_slot 按 agent/task_kind 关联）
         rec = self.record_feedback(
             "task",

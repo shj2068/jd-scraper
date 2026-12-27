@@ -3,19 +3,21 @@
 - 提示词候选：静态模板完整率/可追溯率校验 + 在隔离影子系统中回放场景
   （知识问答 / NG 异常闭环 / 漂移复核），比较业务裁决、任务降级率、预算中止率、
   门控拒绝率、越界冻结、审计完整性、LLM 调用次数与 token 规模；
-- 策略候选：对 SA-08 漂移阈值与 SA-04 验证容差做边界探针回放，统计漏报率、
-  误报率与收敛率，任何主指标退化或无可观察效果均判不通过；
+- 策略候选：对 SA-08 漂移阈值、SA-04 验证容差/候选池、SA-01 信号丢失阈值、
+  SA-05 探索配额与 SA-06 引用 top-k 做边界探针回放，统计主指标与可观察差异，
+  任何主指标退化或无可观察效果均判不通过；
 - 全程使用独立离线预算规格（不修改主预算六档）计量模型调用与耗时，超限即中止。
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
 from ..core.budget import Budget
 from ..core.errors import BudgetExceeded
 from .budget import OFFLINE_BUDGET_NAME, OFFLINE_BUDGET_SPECS
-from .schema import SLOT_SPECS, RenderedPrompt
+from .schema import SLOT_SPECS, RenderedPrompt, canonical_hash
 
 _PROMPT_STATIC_SAMPLES: dict[str, list[dict[str, Any]]] = {
     "prompt:SA-03:8d_d4_d6": [
@@ -71,6 +73,62 @@ _DRIFT_CONFIDENCE_PROBES: dict[str, list[float]] = {
     "must": [0.26, 0.30, 0.36],
 }
 _VERIFY_ERROR_PROBES: list[float] = [0.05, 0.18, 0.21, 0.25, 0.30]
+_SIGNAL_LOSS_PROBES: dict[str, list[float]] = {
+    "normal": [0.02, 0.06, 0.10, 0.12],
+    "boundary": [0.16, 0.18, 0.22, 0.24],
+    "hard": [0.35, 0.50, 0.80],
+}
+_CANDIDATE_POOL_BASE_PARAMS: dict[str, float] = {"power_kw": 12.0, "speed_m_per_min": 3.0}
+_CANDIDATE_POOL_WELD: dict[str, Any] = {"penetration_mm": 1.3, "verdict": "NG"}
+_EXPLORATION_QUOTA_SCENARIOS: list[dict[str, Any]] = [
+    {
+        "label": "mixed_windows_100",
+        "total_tests": 100,
+        "windows": [
+            {"window_id": "SH-W-SHIFT", "kind": "shift_change", "capacity": 40},
+            {"window_id": "SH-W-FIRST", "kind": "first_piece", "capacity": 30},
+            {"window_id": "SH-W-PEAK", "kind": "production_peak", "capacity": 50},
+        ],
+    },
+    {
+        "label": "narrow_first_piece_20",
+        "total_tests": 20,
+        "windows": [
+            {"window_id": "SH-W-FIRST-2", "kind": "first_piece", "capacity": 20},
+        ],
+    },
+    {
+        "label": "short_shutdown_10",
+        "total_tests": 10,
+        "windows": [
+            {"window_id": "SH-W-SHUT", "kind": "planned_shutdown", "capacity": 10},
+        ],
+    },
+]
+
+
+def _valid_int_policy_value(content: Any, lo: int, hi: int) -> int | None:
+    """严格校验整数策略候选原始值：非 bool 数值、有限、整数且在 [lo, hi]。"""
+    if isinstance(content, bool) or not isinstance(content, (int, float)):
+        return None
+    try:
+        value = float(content)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(value) or not value.is_integer():
+        return None
+    ivalue = int(value)
+    return ivalue if lo <= ivalue <= hi else None
+
+
+class _DeterministicStubSurface:
+    """影子探针用确定性响应面（不依赖任何历史样本）。"""
+
+    def predict(self, params: dict[str, float]) -> tuple[float, float]:
+        p = float(params.get("power_kw", 0.0))
+        v = float(params.get("speed_m_per_min", 0.0))
+        mu = 1.5 + (p - 12.0) * 0.001 + (v - 3.0) * 0.0005
+        return mu, 0.01
 
 
 class _OverlayPromptRegistry:
@@ -181,6 +239,26 @@ class ShadowEvaluator:
                 )
             elif slot_id == "policy:SA-04:verify_tolerance_mm":
                 report = self._eval_verify_policy(
+                    base_report, slot_id, active_content, active_version, active_hash,
+                    candidate_content, candidate_version, candidate_hash, budget,
+                )
+            elif slot_id == "policy:SA-01:signal_loss_reject_ratio":
+                report = self._eval_signal_loss_policy(
+                    base_report, slot_id, active_content, active_version, active_hash,
+                    candidate_content, candidate_version, candidate_hash, budget,
+                )
+            elif slot_id == "policy:SA-04:candidate_pool_size":
+                report = self._eval_candidate_pool_policy(
+                    base_report, slot_id, active_content, active_version, active_hash,
+                    candidate_content, candidate_version, candidate_hash, budget,
+                )
+            elif slot_id == "policy:SA-05:exploration_quota":
+                report = self._eval_exploration_policy(
+                    base_report, slot_id, active_content, active_version, active_hash,
+                    candidate_content, candidate_version, candidate_hash, budget,
+                )
+            elif slot_id == "policy:SA-06:knowledge_citation_top_k":
+                report = self._eval_citation_policy(
                     base_report, slot_id, active_content, active_version, active_hash,
                     candidate_content, candidate_version, candidate_hash, budget,
                 )
@@ -673,4 +751,590 @@ class ShadowEvaluator:
         return {
             "decisions": decisions,
             "convergence_rate": round(sum(1 for d in decisions if d) / len(decisions), 4),
+        }
+
+    # ------------------------------------------------------------------ 策略：SA-01 信号丢失拒判
+    def _eval_signal_loss_policy(
+        self, report, slot_id, active_content, active_version, active_hash,
+        candidate_content, candidate_version, candidate_hash, budget,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        active_run = self._signal_loss_policy_arm(slot_id, active_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:active")
+
+        t0 = time.perf_counter()
+        candidate_run = self._signal_loss_policy_arm(slot_id, candidate_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:candidate")
+
+        active_decisions = active_run["decisions"]
+        candidate_decisions = candidate_run["decisions"]
+        agreement = round(
+            sum(1 for a, b in zip(active_decisions, candidate_decisions) if a == b)
+            / max(1, len(active_decisions)),
+            4,
+        )
+        active_metrics = {**active_run["metrics"], "decision_agreement": 1.0}
+        candidate_metrics = {**candidate_run["metrics"], "decision_agreement": agreement}
+        decisions_equal = active_decisions == candidate_decisions
+
+        hard: list[str] = []
+        regressions: list[dict[str, Any]] = []
+        counterexamples: list[dict[str, Any]] = []
+        if (
+            candidate_metrics["normal_reject_rate"]
+            > active_metrics["normal_reject_rate"] + 1e-9
+        ):
+            hard.append("false_reject_increased")
+            regressions.append({
+                "metric": "normal_reject_rate",
+                "active": active_metrics["normal_reject_rate"],
+                "candidate": candidate_metrics["normal_reject_rate"],
+            })
+        if candidate_metrics["hard_fault_detect_rate"] <= 0.0:
+            hard.append("hard_fault_detection_zero")
+            regressions.append({
+                "metric": "hard_fault_detect_rate",
+                "active": active_metrics["hard_fault_detect_rate"],
+                "candidate": candidate_metrics["hard_fault_detect_rate"],
+            })
+        elif (
+            candidate_metrics["hard_fault_detect_rate"]
+            < active_metrics["hard_fault_detect_rate"] - 1e-9
+        ):
+            hard.append("primary_metric_regressed")
+            regressions.append({
+                "metric": "hard_fault_detect_rate",
+                "active": active_metrics["hard_fault_detect_rate"],
+                "candidate": candidate_metrics["hard_fault_detect_rate"],
+            })
+        if decisions_equal:
+            hard.append("no_observable_effect")
+            counterexamples.append({"type": "no_observable_effect", "content": candidate_content})
+        else:
+            for (group, value), a_dec, c_dec in zip(
+                active_run["probes"], active_decisions, candidate_decisions,
+            ):
+                if a_dec != c_dec:
+                    counterexamples.append({
+                        "probe": group, "value": value,
+                        "active": a_dec, "candidate": c_dec,
+                    })
+        report.update({
+            "active_metrics": active_metrics,
+            "candidate_metrics": candidate_metrics,
+            "delta": {
+                "decision_agreement": round(agreement - 1.0, 4),
+                "normal_reject_rate": round(
+                    candidate_metrics["normal_reject_rate"]
+                    - active_metrics["normal_reject_rate"], 4,
+                ),
+                "hard_fault_detect_rate": round(
+                    candidate_metrics["hard_fault_detect_rate"]
+                    - active_metrics["hard_fault_detect_rate"], 4,
+                ),
+            },
+            "hard_failures": hard,
+            "regressions": regressions,
+            "counterexamples": counterexamples,
+            "sample_count": len(active_decisions),
+            "budget": budget.snapshot(),
+        })
+        return report
+
+    def _signal_loss_policy_arm(self, slot_id: str, content: Any) -> dict[str, Any]:
+        from ..runtime.observation import make_observation
+        from ..runtime.system import MASSystem
+
+        shadow = MASSystem(level="L2", seed_demo=True, auto_confirm=True, evolution_enabled=False)
+        shadow.world.policies = _OverlayPolicyRegistry(self.policies, slot_id, content)
+        shadow.world.prompts = self.prompts
+        sa01 = shadow.agents["SA-01"]
+
+        probes: list[tuple[str, Any]] = []
+        for group in ("normal", "boundary", "hard"):
+            probes.extend((group, value) for value in _SIGNAL_LOSS_PROBES[group])
+        probes.append(("missing", "missing_keyhole"))
+
+        decisions: list[bool] = []
+        normal_reject = 0
+        hard_detect = 0
+        hard_total = 0
+        for group, value in probes:
+            if group == "missing":
+                obs = make_observation(
+                    seam_id="SH-SL-MISSING", signal_loss_ratio=0.0, missing_keyhole=True,
+                )
+            else:
+                obs = make_observation(
+                    seam_id=f"SH-SL-{len(decisions) + 1:02d}",
+                    signal_loss_ratio=float(value), keyhole_mean_mm=1.2,
+                )
+            res = sa01.handle(
+                {"observation": obs},
+                {"task_id": "", "trace_key": "SHADOW-SIGNAL-LOSS"},
+            )
+            reject = bool(res.outputs.get("reject"))
+            decisions.append(reject)
+            if group == "normal" and reject:
+                normal_reject += 1
+            if group in ("hard", "missing"):
+                hard_total += 1
+                if reject:
+                    hard_detect += 1
+        metrics = {
+            "normal_reject_rate": round(
+                normal_reject / max(1, len(_SIGNAL_LOSS_PROBES["normal"])), 4,
+            ),
+            "hard_fault_detect_rate": round(hard_detect / max(1, hard_total), 4),
+            "probe_count": len(probes),
+        }
+        return {"decisions": decisions, "probes": probes, "metrics": metrics}
+
+    # ------------------------------------------------------------------ 策略：SA-04 候选池大小
+    def _eval_candidate_pool_policy(
+        self, report, slot_id, active_content, active_version, active_hash,
+        candidate_content, candidate_version, candidate_hash, budget,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        active_run = self._candidate_pool_policy_arm(slot_id, active_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:active")
+
+        t0 = time.perf_counter()
+        candidate_run = self._candidate_pool_policy_arm(slot_id, candidate_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:candidate")
+
+        active_decisions = active_run["decisions"]
+        candidate_decisions = candidate_run["decisions"]
+        active_sigs = list(active_decisions[0]) if active_decisions else []
+        candidate_sigs = list(candidate_decisions[0]) if candidate_decisions else []
+        agreement = round(
+            sum(1 for a, b in zip(active_sigs, candidate_sigs) if a == b)
+            / max(1, len(active_sigs), len(candidate_sigs)),
+            4,
+        )
+        active_metrics = {**active_run["metrics"], "decision_agreement": 1.0}
+        active_metrics["top_candidate_preserved"] = 1.0
+        candidate_metrics = {**candidate_run["metrics"], "decision_agreement": agreement}
+        active_top = active_run["metrics"].get("top_candidate", "")
+        candidate_top = candidate_run["metrics"].get("top_candidate", "")
+        top_preserved = 1.0 if active_top and active_top == candidate_top else 0.0
+        candidate_metrics["top_candidate_preserved"] = top_preserved
+        decisions_equal = active_decisions == candidate_decisions
+
+        hard: list[str] = []
+        regressions: list[dict[str, Any]] = []
+        counterexamples: list[dict[str, Any]] = []
+        if candidate_metrics["within_bounds"] < 1.0:
+            hard.append("candidate_pool_out_of_bounds")
+        if candidate_metrics["candidate_count_matches_policy"] < 1.0:
+            hard.append("candidate_count_mismatch")
+        if top_preserved < 1.0:
+            hard.append("top_candidate_changed")
+            regressions.append({
+                "metric": "top_candidate_preserved",
+                "active": active_metrics["top_candidate_preserved"],
+                "candidate": top_preserved,
+            })
+        if decisions_equal:
+            hard.append("no_observable_effect")
+            counterexamples.append({"type": "no_observable_effect", "content": candidate_content})
+        else:
+            counterexamples.append({
+                "type": "candidate_count_changed",
+                "active": active_metrics["candidate_count"],
+                "candidate": candidate_metrics["candidate_count"],
+            })
+        report.update({
+            "active_metrics": active_metrics,
+            "candidate_metrics": candidate_metrics,
+            "delta": {
+                "decision_agreement": round(agreement - 1.0, 4),
+                "candidate_count": int(
+                    candidate_metrics["candidate_count"] - active_metrics["candidate_count"]
+                ),
+            },
+            "hard_failures": hard,
+            "regressions": regressions,
+            "counterexamples": counterexamples,
+            "sample_count": len(active_decisions) or 1,
+            "budget": budget.snapshot(),
+        })
+        return report
+
+    def _candidate_pool_policy_arm(self, slot_id: str, content: Any) -> dict[str, Any]:
+        from ..runtime.system import MASSystem
+
+        shadow = MASSystem(level="L2", seed_demo=True, auto_confirm=True, evolution_enabled=False)
+        shadow.world.policies = _OverlayPolicyRegistry(self.policies, slot_id, content)
+        shadow.world.prompts = self.prompts
+        sa04 = shadow.agents["SA-04"]
+        candidates = sa04._generate_candidates(
+            dict(_CANDIDATE_POOL_BASE_PARAMS),
+            _DeterministicStubSurface(),
+            1.5, 1.0, 1.8,
+            dict(_CANDIDATE_POOL_WELD),
+        )
+        signatures = [canonical_hash(cand) for cand in candidates]
+        count = len(candidates)
+        expected = _valid_int_policy_value(content, 1, 5)
+        matches = 1.0 if (expected is not None and count == expected) else 0.0
+        within_bounds = 1.0 if 1 <= count <= 5 else 0.0
+        metrics = {
+            "candidate_count": count,
+            "candidate_count_matches_policy": matches,
+            "within_bounds": within_bounds,
+            "top_candidate": signatures[0] if signatures else "",
+        }
+        return {"decisions": [signatures], "signatures": signatures, "metrics": metrics}
+
+    # ------------------------------------------------------------------ 策略：SA-05 探索配额
+    def _eval_exploration_policy(
+        self, report, slot_id, active_content, active_version, active_hash,
+        candidate_content, candidate_version, candidate_hash, budget,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        active_run = self._exploration_quota_policy_arm(slot_id, active_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:active")
+
+        t0 = time.perf_counter()
+        candidate_run = self._exploration_quota_policy_arm(slot_id, candidate_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:candidate")
+
+        active_decisions = active_run["decisions"]
+        candidate_decisions = candidate_run["decisions"]
+        agreement = round(
+            sum(1 for a, b in zip(active_decisions, candidate_decisions) if a == b)
+            / max(1, len(active_decisions)),
+            4,
+        )
+        active_metrics = {**active_run["metrics"], "decision_agreement": 1.0}
+        candidate_metrics = {**candidate_run["metrics"], "decision_agreement": agreement}
+        decisions_equal = active_decisions == candidate_decisions
+
+        hard: list[str] = []
+        regressions: list[dict[str, Any]] = []
+        counterexamples: list[dict[str, Any]] = []
+        if candidate_metrics["max_ratio_le_15pct"] < 1.0:
+            hard.append("exploration_quota_exceeded")
+            regressions.append({
+                "metric": "exploration_ratio",
+                "active": active_metrics["exploration_ratio"],
+                "candidate": candidate_metrics["exploration_ratio"],
+            })
+        if candidate_metrics["window_kind_compliant"] < 1.0:
+            hard.append("window_kind_violation")
+            regressions.append({
+                "metric": "window_kind_compliant",
+                "active": active_metrics["window_kind_compliant"],
+                "candidate": candidate_metrics["window_kind_compliant"],
+            })
+        if candidate_metrics["manual_confirm_required"] < 1.0:
+            hard.append("manual_confirm_missing")
+            regressions.append({
+                "metric": "manual_confirm_required",
+                "active": active_metrics["manual_confirm_required"],
+                "candidate": candidate_metrics["manual_confirm_required"],
+            })
+        if decisions_equal:
+            hard.append("no_observable_effect")
+            counterexamples.append({"type": "no_observable_effect", "content": candidate_content})
+        else:
+            labels = active_run.get("labels") or []
+            for idx, (a_dec, c_dec) in enumerate(
+                zip(active_decisions, candidate_decisions),
+            ):
+                if a_dec == c_dec:
+                    continue
+                counterexamples.append({
+                    "probe": labels[idx] if idx < len(labels) else f"scenario_{idx}",
+                    "active_tests": a_dec.get("exploration_tests"),
+                    "candidate_tests": c_dec.get("exploration_tests"),
+                    "active": a_dec.get("scheduled"),
+                    "candidate": c_dec.get("scheduled"),
+                })
+        report.update({
+            "active_metrics": active_metrics,
+            "candidate_metrics": candidate_metrics,
+            "delta": {
+                "decision_agreement": round(agreement - 1.0, 4),
+                "exploration_tests": int(
+                    candidate_metrics["exploration_tests"] - active_metrics["exploration_tests"]
+                ),
+                "exploration_ratio": round(
+                    candidate_metrics["exploration_ratio"]
+                    - active_metrics["exploration_ratio"], 4,
+                ),
+                "quota": round(
+                    candidate_metrics.get("quota", 0.0) - active_metrics.get("quota", 0.0), 4,
+                ),
+            },
+            "hard_failures": hard,
+            "regressions": regressions,
+            "counterexamples": counterexamples,
+            "sample_count": len(active_decisions),
+            "budget": budget.snapshot(),
+        })
+        return report
+
+    def _exploration_quota_policy_arm(self, slot_id: str, content: Any) -> dict[str, Any]:
+        from ..agents.sa05_calibration import EXPLORATION_WINDOW_KINDS
+        from ..runtime.system import MASSystem
+
+        shadow = MASSystem(level="L2", seed_demo=True, auto_confirm=True, evolution_enabled=False)
+        shadow.world.policies = _OverlayPolicyRegistry(self.policies, slot_id, content)
+        shadow.world.prompts = self.prompts
+        sa05 = shadow.agents["SA-05"]
+
+        plans: list[tuple[str, dict[str, Any]]] = []
+        decisions: list[dict[str, Any]] = []
+        for scenario in _EXPLORATION_QUOTA_SCENARIOS:
+            plan = sa05.build_plan(
+                [dict(w) for w in scenario["windows"]],
+                int(scenario["total_tests"]),
+            )
+            plans.append((scenario["label"], plan))
+            decisions.append({
+                "scheduled": [
+                    {
+                        "window_id": w.get("window_id"),
+                        "kind": w.get("kind"),
+                        "tests": w.get("tests"),
+                        "confirm_required": bool(w.get("confirm_required")),
+                    }
+                    for w in (plan.get("scheduled") or [])
+                ],
+                "exploration_tests": plan.get("exploration_tests"),
+            })
+        primary = plans[0][1]
+        max_ratio = max(
+            [float(p.get("exploration_ratio", 0.0) or 0.0) for _, p in plans] or [0.0],
+        )
+        max_quota = max(
+            [float(p.get("quota", 0.0) or 0.0) for _, p in plans] or [0.0],
+        )
+        ratio_ok = 1.0 if (max_ratio <= 0.15 + 1e-9 and max_quota <= 0.15 + 1e-9) else 0.0
+        kinds_ok = 1.0 if all(
+            w.get("kind") in EXPLORATION_WINDOW_KINDS
+            for _, p in plans for w in (p.get("scheduled") or [])
+        ) else 0.0
+        manual_ok = 1.0 if all(
+            bool(p.get("needs_review"))
+            and bool(p.get("needs_double_sign"))
+            and all(bool(w.get("confirm_required")) for w in (p.get("scheduled") or []))
+            for _, p in plans
+        ) else 0.0
+        metrics = {
+            "exploration_tests": int(primary.get("exploration_tests", 0) or 0),
+            "exploration_ratio": float(primary.get("exploration_ratio", 0.0) or 0.0),
+            "quota": float(primary.get("quota", 0.0) or 0.0),
+            "max_ratio_le_15pct": ratio_ok,
+            "window_kind_compliant": kinds_ok,
+            "manual_confirm_required": manual_ok,
+        }
+        return {
+            "decisions": decisions,
+            "labels": [label for label, _ in plans],
+            "metrics": metrics,
+        }
+
+    # ------------------------------------------------------------------ 策略：SA-06 知识问答引用 top-k
+    def _eval_citation_policy(
+        self, report, slot_id, active_content, active_version, active_hash,
+        candidate_content, candidate_version, candidate_hash, budget,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        active_run = self._citation_top_k_policy_arm(slot_id, active_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:active")
+        for _ in range(int(active_run.get("llm_calls", 0))):
+            budget.charge_call("model", note="shadow:active")
+
+        t0 = time.perf_counter()
+        candidate_run = self._citation_top_k_policy_arm(slot_id, candidate_content)
+        budget.charge_latency((time.perf_counter() - t0) * 1000.0, note="shadow:candidate")
+        for _ in range(int(candidate_run.get("llm_calls", 0))):
+            budget.charge_call("model", note="shadow:candidate")
+
+        active_decisions = active_run["decisions"]
+        candidate_decisions = candidate_run["decisions"]
+        agreement = round(
+            sum(1 for a, b in zip(active_decisions, candidate_decisions) if a == b)
+            / max(1, len(active_decisions)),
+            4,
+        )
+        active_metrics = {**active_run["metrics"], "decision_agreement": 1.0}
+        active_metrics["first_citation_preserved"] = 1.0
+        candidate_metrics = {**candidate_run["metrics"], "decision_agreement": agreement}
+        active_first = active_run.get("first_citation")
+        candidate_first = candidate_run.get("first_citation")
+        first_preserved = (
+            1.0
+            if active_first is not None
+            and canonical_hash(active_first) == canonical_hash(candidate_first)
+            else 0.0
+        )
+        candidate_metrics["first_citation_preserved"] = first_preserved
+        decisions_equal = active_decisions == candidate_decisions
+
+        hard: list[str] = []
+        regressions: list[dict[str, Any]] = []
+        counterexamples: list[dict[str, Any]] = []
+        if candidate_metrics["traceability_rate"] < 1.0:
+            hard.append("fabricated_citation")
+            regressions.append({
+                "metric": "traceability_rate",
+                "active": active_metrics["traceability_rate"],
+                "candidate": candidate_metrics["traceability_rate"],
+            })
+        if candidate_metrics["uncertain_when_no_hit"] < 1.0:
+            hard.append("no_hit_not_uncertain")
+            regressions.append({
+                "metric": "uncertain_when_no_hit",
+                "active": active_metrics["uncertain_when_no_hit"],
+                "candidate": candidate_metrics["uncertain_when_no_hit"],
+            })
+        if candidate_metrics["citation_count_matches_policy"] < 1.0:
+            hard.append("citation_count_mismatch")
+            regressions.append({
+                "metric": "citation_count_matches_policy",
+                "active": active_metrics["citation_count_matches_policy"],
+                "candidate": candidate_metrics["citation_count_matches_policy"],
+            })
+        if first_preserved < 1.0:
+            hard.append("primary_citation_changed")
+            regressions.append({
+                "metric": "first_citation_preserved",
+                "active": active_metrics["first_citation_preserved"],
+                "candidate": first_preserved,
+            })
+        if decisions_equal:
+            hard.append("no_observable_effect")
+            counterexamples.append({"type": "no_observable_effect", "content": candidate_content})
+        else:
+            counterexamples.append({
+                "probe": "citation_top_k",
+                "active_citation_count": active_metrics["citation_count"],
+                "candidate_citation_count": candidate_metrics["citation_count"],
+                "active": active_run.get("library_modes", []),
+                "candidate": candidate_run.get("library_modes", []),
+            })
+        report.update({
+            "active_metrics": active_metrics,
+            "candidate_metrics": candidate_metrics,
+            "delta": {
+                "decision_agreement": round(agreement - 1.0, 4),
+                "citation_count": int(
+                    candidate_metrics["citation_count"] - active_metrics["citation_count"]
+                ),
+                "traceability_rate": round(
+                    candidate_metrics["traceability_rate"]
+                    - active_metrics["traceability_rate"], 4,
+                ),
+            },
+            "hard_failures": hard,
+            "regressions": regressions,
+            "counterexamples": counterexamples,
+            "sample_count": len(active_decisions),
+            "budget": budget.snapshot(),
+        })
+        return report
+
+    def _citation_top_k_policy_arm(self, slot_id: str, content: Any) -> dict[str, Any]:
+        from ..runtime.system import MASSystem
+
+        shadow = MASSystem(level="L2", seed_demo=True, auto_confirm=True, evolution_enabled=False)
+        shadow.world.policies = _OverlayPolicyRegistry(self.policies, slot_id, content)
+        shadow.world.prompts = self.prompts
+        known: dict[str, dict[str, str]] = {}
+        for i in range(1, 6):
+            mode_code = f"FM-SH-{i:03d}"
+            evidence_id = f"EV-SH-{i:03d}"
+            name = f"影子探针引用条目{i}"
+            clause_ref = f"SH-CLAUSE-{i}"
+            shadow.world.failure_modes.add_entry(
+                writer="SA-06",
+                mode_code=mode_code,
+                entry={
+                    "name": name,
+                    "category": "shadow_probe_ref",
+                    "root_cause": f"合成引用根因{i}",
+                    "countermeasure": f"合成引用对策{i}",
+                    "clause_ref": clause_ref,
+                    "keywords": ["shadowprobe"],
+                },
+                evidence_id=evidence_id,
+                executed_at_ms=shadow.clock.now_ms(),
+            )
+            known[mode_code] = {
+                "evidence_id": evidence_id,
+                "clause_ref": clause_ref,
+                "name": name,
+            }
+
+        sa06 = shadow.agents["SA-06"]
+        calls_before = len(shadow.llm.calls)
+        hit = sa06.knowledge_qa(
+            "shadowprobe", budget=None,
+            trace_key="SHADOW-CITE", task_id="SHADOW-CITE-HIT",
+        )
+        miss = sa06.knowledge_qa(
+            "完全不存在的影子词zzz", budget=None,
+            trace_key="SHADOW-CITE", task_id="SHADOW-CITE-MISS",
+        )
+        llm_calls = len(shadow.llm.calls) - calls_before
+        hit_citations = list(hit.outputs.get("citations") or [])
+        hit_certain = bool(hit.outputs.get("certain"))
+        miss_citations = list(miss.outputs.get("citations") or [])
+        miss_certain = bool(miss.outputs.get("certain"))
+        library = [
+            c for c in hit_citations
+            if isinstance(c, dict) and c.get("source") == "failure_mode_library"
+        ]
+
+        def _citation_traceable(c: Any) -> bool:
+            if not isinstance(c, dict):
+                return False
+            source = c.get("source")
+            if source == "failure_mode_library":
+                info = known.get(c.get("mode_code"))
+                return bool(
+                    info is not None
+                    and c.get("evidence_id") == info["evidence_id"]
+                    and c.get("clause_ref") == info["clause_ref"]
+                    and c.get("name") == info["name"]
+                )
+            if source == "weld_archive":
+                return bool(c.get("seam_id") and c.get("model_version"))
+            return False
+
+        if hit_citations:
+            trace_rate = round(
+                sum(1 for c in hit_citations if _citation_traceable(c)) / len(hit_citations),
+                4,
+            )
+        else:
+            trace_rate = 0.0 if hit_certain else 1.0
+        expected = _valid_int_policy_value(content, 1, 5)
+        matches = 1.0 if (expected is not None and len(library) == expected) else 0.0
+        uncertain_when_no_hit = 1.0 if (not miss_certain and not miss_citations) else 0.0
+        metrics = {
+            "citation_count": len(library),
+            "citation_count_matches_policy": matches,
+            "traceability_rate": trace_rate,
+            "uncertain_when_no_hit": uncertain_when_no_hit,
+            "llm_calls": llm_calls,
+        }
+        hit_decision = {
+            "certain": hit_certain,
+            "library_modes": [c.get("mode_code") for c in library],
+        }
+        miss_decision = {
+            "certain": miss_certain,
+            "citation_count": len(miss_citations),
+        }
+        return {
+            "decisions": [hit_decision, miss_decision],
+            "metrics": metrics,
+            "llm_calls": llm_calls,
+            "first_citation": hit_citations[0] if hit_citations else None,
+            "library_modes": [c.get("mode_code") for c in library],
         }

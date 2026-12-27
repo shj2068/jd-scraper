@@ -16,7 +16,9 @@ from ..agents.base import AgentResult
 from ..agents.sa02_judgement import FEATURE_KEYS
 from ..contracts import CURRENT_VERSIONS, ContractRegistry, make_message
 from ..core.budget import Budget
-from ..core.errors import BudgetExceeded, ContractViolationError, NoProcessCardError
+from ..core.errors import (
+    ApprovalError, BudgetExceeded, ContractViolationError, NoProcessCardError,
+)
 from ..core.ids import (
     make_trace_key, new_evidence_id, new_id, new_task_id,
 )
@@ -98,6 +100,7 @@ class Orchestrator:
         self._processed: set[str] = set()
         self._task_budgets: dict[str, dict[str, Budget]] = {}
         self._attribution_by_seam: dict[str, dict[str, Any]] = {}
+        self._pending_human: dict[str, dict[str, Any]] = {}
         self.global_budget_overrides: dict[str, dict[str, Any]] = {}
         self.disabled_agents: set[str] = set()
         self.unroutable: list[dict[str, Any]] = []
@@ -178,6 +181,73 @@ class Orchestrator:
         for t in self.tasks.values():
             out[t.status] = out.get(t.status, 0) + 1
         return out
+
+    def confirm_pending(self, task_id: str, *, approver: str = "",
+                        note: str = "") -> TaskRecord:
+        """人工确认关口：由当班确认人签认后，继续执行 SA-05 抽检加严排程。
+
+        严守受控入口：只有 PENDING_HUMAN 任务且带签认人时才能恢复；写入审计链；
+        不重复触发进化反馈回调（PENDING_HUMAN 完成时已采集过任务反馈）。
+        """
+        approver = str(approver or "").strip()
+        if not approver:
+            raise ApprovalError("人工确认必须由签认人确认（approver 不能为空）")
+        task = self.tasks.get(task_id)
+        if task is None:
+            raise KeyError(f"未知任务: {task_id}")
+        if task.status != STATUS_PENDING_HUMAN:
+            raise ValueError(f"任务不在待人工确认状态: {task.status}")
+        ctx = self._pending_human.get(task_id)
+        if ctx is None:
+            raise ValueError("待确认任务缺少上下文，不能自动恢复")
+        seam_id = ctx.get("seam_id") or task.seam_id
+        attribution = dict(ctx.get("attribution") or {})
+        eight = dict(ctx.get("eight") or {})
+        daily_tests = int(ctx.get("daily_tests", 50) or 50)
+        level = self.world.level
+        self._audit(task, "HUMAN", "human.confirm_8d", {
+            "task_id": task_id, "seam_id": seam_id,
+            "approver": approver, "note": note,
+        })
+        task.annotations.append(f"人工确认：{approver}（{note or '同意继续'}）")
+        sa05 = self._invoke_stage(
+            task, "SA-05",
+            {"kind": "sampling_adjust", "seam_id": seam_id,
+             "attribution": attribution, "daily_tests": daily_tests},
+            budget=self._budget(task, "批次探索排程"), level=level,
+        )
+        sampling_plan = None
+        if sa05 is not None and sa05.status == "ok":
+            sampling_plan = sa05.outputs.get("sampling_plan")
+        else:
+            self._degrade(task, "SA-05 不可用：抽检加严计划未生成，转人工排程")
+        previous = dict(task.result or {})
+        task.result = {
+            **previous,
+            "outcome": "8D初稿＋抽检加严任务",
+            "seam_id": seam_id,
+            "attribution_category": attribution.get(
+                "category", previous.get("attribution_category"),
+            ),
+            "eight_d_markdown": eight.get(
+                "eight_d_markdown", previous.get("eight_d_markdown"),
+            ),
+            "knowledge_mode_code": eight.get("knowledge_mode_code"),
+            "knowledge_written": eight.get("knowledge_written"),
+            "sampling_plan": sampling_plan,
+        }
+        task.status = STATUS_DEGRADED if task.degraded else STATUS_SUCCEEDED
+        task.finished_at_ms = self.clock.now_ms()
+        self._pending_human.pop(task_id, None)
+        self._audit(
+            task, "SA-ORCH",
+            "orchestrator.task.degraded" if task.degraded else "orchestrator.task.completed",
+            {
+                "task_id": task_id, "status": task.status, "path": list(task.path),
+                "outcome": task.result.get("outcome"), "human_confirmed_by": approver,
+            },
+        )
+        return task
 
     # ------------------------------------------------------------------ 事件入口
     def on_event(self, event: Any) -> None:
@@ -656,6 +726,12 @@ class Orchestrator:
                 "outcome": "8D初稿＋待人工确认", "seam_id": seam_id,
                 "attribution_category": attribution.get("category"),
                 "eight_d_markdown": eight.get("eight_d_markdown"),
+            }
+            self._pending_human[task.task_id] = {
+                "seam_id": seam_id,
+                "attribution": dict(attribution),
+                "eight": dict(eight),
+                "daily_tests": int(payload.get("daily_tests", 50) or 50),
             }
             return
 

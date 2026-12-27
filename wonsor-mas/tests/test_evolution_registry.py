@@ -25,8 +25,8 @@ def _registry() -> EvolutionRegistry:
 def test_baseline_slots_and_active_versions():
     reg = _registry()
     assert list(reg.slot_ids()) == list(SLOT_IDS)
-    assert len(SLOT_IDS) == 7
-    assert len(PROMPT_SLOT_IDS) == 4 and len(POLICY_SLOT_IDS) == 3
+    assert len(SLOT_IDS) == 11
+    assert len(PROMPT_SLOT_IDS) == 4 and len(POLICY_SLOT_IDS) == 7
     for slot_id in SLOT_IDS:
         spec = SLOT_SPECS[slot_id]
         assert spec.risk_class in ("A", "B")
